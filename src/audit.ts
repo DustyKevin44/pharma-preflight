@@ -225,6 +225,7 @@ interface DomTickResult {
   minimitextText: string;
   hasNonDomVisuals: boolean;
   domVisible: boolean;
+  effectiveOpacity: number;
   bbox: BBox | null;
   minFontSizePx: number | null;
   clippedViewport: boolean;
@@ -278,16 +279,55 @@ async function sampleDom(
         return hits;
       }
 
-      function isVisibleElement(el: Element): boolean {
+      function getEffectiveOpacity(el: Element): number {
+        let opacity = 1;
         let cur: Element | null = el;
         while (cur && cur !== document.documentElement) {
           const cs = getComputedStyle(cur);
-          if (cs.display === "none" || cs.visibility === "hidden") return false;
+          if (cs.display === "none" || cs.visibility === "hidden") return 0;
           const op = Number.parseFloat(cs.opacity);
-          if (Number.isFinite(op) && op <= 0.05) return false;
+          if (Number.isFinite(op)) opacity *= Math.min(1, Math.max(0, op));
+          if (opacity <= 0.001) return 0;
           cur = cur.parentElement;
         }
-        return true;
+        return opacity;
+      }
+
+      function isVisibleElement(el: Element): boolean {
+        return getEffectiveOpacity(el) >= 0.5;
+      }
+
+      function getMandatoryScore(raw: string): number {
+        const norm = raw.normalize("NFC");
+        let score = 0;
+        if (/(?<![\p{L}\p{N}])(?:Rx|receptbelag(?:t|da))(?![\p{L}\p{N}])/iu.test(norm)) score += 1;
+        if (
+          /(?<![\p{L}\p{N}])(?:\(F\)|EF)(?![\p{L}\p{N}])/u.test(norm) ||
+          /(?<![\p{L}\p{N}(])F(?![\p{L}\p{N})])/u.test(norm) ||
+          /läkemedelsförmånerna|högkostnadsskyddet|subvention|förmån/iu.test(norm)
+        ) {
+          score += 1;
+        }
+        if (
+          /(?<![\p{L}\p{N}-])(?:19|20)\d{2}[-/.](?:0[1-9]|1[0-2])(?![\p{L}\p{N}-])/u.test(norm) ||
+          /(?<![\p{L}\p{N}-])(?:0?[1-9]|1[0-2])[-/.](?:19|20)\d{2}(?![\p{L}\p{N}-])/u.test(norm) ||
+          /(?:januari|februari|mars|april|maj|juni|juli|augusti|september|oktober|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|okt|nov|dec)\.?\s+(?:19|20)\d{2}/iu.test(norm)
+        ) {
+          score += 1;
+        }
+        if (/(?<![\p{L}\p{N}])(?:https?:\/\/)?(?:www\.)?fass\.se/iu.test(norm)) score += 1;
+        if (/[▼▾]/u.test(norm)) score += 0.5;
+        return score;
+      }
+
+      function getDomDepth(el: Element): number {
+        let depth = 0;
+        let cur: Element | null = el;
+        while (cur) {
+          depth += 1;
+          cur = cur.parentElement;
+        }
+        return depth;
       }
 
       function getCumulativeScale(el: Element): number {
@@ -359,9 +399,9 @@ async function sampleDom(
         return parts.join(" ").normalize("NFC").replace(/\s+/g, " ").trim();
       }
 
-      // Find tightest DOM container matching >= 2 keywords and >= 30 chars
+      // Find tightest DOM container holding the most mandatory LER disclosures
       const allEls = Array.from(document.body.querySelectorAll("*"));
-      const candidates: Element[] = [];
+      const candidates: Array<{ el: Element; text: string; score: number; depth: number }> = [];
       for (const el of allEls) {
         if (SKIP_TAGS.has(el.tagName)) {
           continue;
@@ -369,28 +409,34 @@ async function sampleDom(
         const text = getReadableText(el);
         if (text.length < 30) continue;
         if (countKeywordHits(text) >= 2) {
-          candidates.push(el);
+          candidates.push({
+            el,
+            text,
+            score: getMandatoryScore(text),
+            depth: getDomDepth(el),
+          });
         }
       }
 
-      let minimitextEl: Element | null = null;
-      for (const cand of candidates) {
-        const hasQualifyingDescendant = candidates.some(
-          (other) => other !== cand && cand.contains(other),
-        );
-        if (!hasQualifyingDescendant) {
-          minimitextEl = cand;
-          break;
-        }
-      }
-
-      // Fallback to body if body itself qualifies
-      if (!minimitextEl) {
+      // Fallback to body if no child qualifies
+      if (candidates.length === 0) {
         const bodyText = getReadableText(document.body);
         if (bodyText.length >= 30 && countKeywordHits(bodyText) >= 2) {
-          minimitextEl = document.body;
+          candidates.push({
+            el: document.body,
+            text: bodyText,
+            score: getMandatoryScore(bodyText),
+            depth: getDomDepth(document.body),
+          });
         }
       }
+
+      candidates.sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        if (a.text.length !== b.text.length) return a.text.length - b.text.length;
+        return b.depth - a.depth;
+      });
+      const minimitextEl: Element | null = candidates[0]?.el ?? null;
 
       // Inspect FASS link
       const links = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
@@ -408,7 +454,8 @@ async function sampleDom(
       };
 
       if (fassAnchor) {
-        const r = fassAnchor.getBoundingClientRect();
+        const clientRects = fassAnchor.getClientRects();
+        const r = (clientRects.length > 0 ? clientRects[0] : null) ?? fassAnchor.getBoundingClientRect();
         if (r.width > 0 && r.height > 0 && isVisibleElement(fassAnchor)) {
           const cx = Math.min(window.innerWidth - 1, Math.max(0, r.left + r.width / 2));
           const cy = Math.min(window.innerHeight - 1, Math.max(0, r.top + r.height / 2));
@@ -429,6 +476,7 @@ async function sampleDom(
           minimitextText: "",
           hasNonDomVisuals,
           domVisible: false,
+          effectiveOpacity: 0,
           bbox: null,
           minFontSizePx: null,
           clippedViewport: false,
@@ -443,8 +491,8 @@ async function sampleDom(
       const minimitextText = getReadableText(minimitextEl);
 
       const rect = minimitextEl.getBoundingClientRect();
-      const domVisible =
-        rect.width > 1 && rect.height > 1 && isVisibleElement(minimitextEl);
+      const effectiveOpacity = getEffectiveOpacity(minimitextEl);
+      const domVisible = rect.width > 1 && rect.height > 1 && effectiveOpacity >= 0.5;
 
       // Minimum effective font size across visible text nodes inside minimitext
       let minFontSizePx: number | null = null;
@@ -519,6 +567,7 @@ async function sampleDom(
         minimitextText,
         hasNonDomVisuals,
         domVisible,
+        effectiveOpacity,
         bbox: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
         minFontSizePx,
         clippedViewport,
@@ -608,6 +657,7 @@ async function runTwoPassPixelDiff(
 export interface AuditOptions {
   offline?: boolean;
   configOverrides?: Partial<RuleConfig> | null;
+  onProgress?: (step: string, pct: number) => void;
 }
 
 export async function auditZipBuffer(
@@ -617,11 +667,16 @@ export async function auditZipBuffer(
   const startedAt = Date.now();
   const offline = Boolean(options.offline);
   const config = mergeConfig(loadDefaultConfig(), options.configOverrides);
+  const emit = (step: string, pct: number) => options.onProgress?.(step, pct);
 
   // Validate and unpack BEFORE taking a semaphore slot
+  emit("Unpacking & validating ZIP archive...", 10);
   const unpacked = await unpackZip(zipBuffer);
 
   const auditTimeoutMs = Math.max(AUDIT_TIMEOUT_MS, config.maxDurationSec * 1000 + 10_000);
+  if (activeAudits >= MAX_CONCURRENT_AUDITS) {
+    emit("Waiting for audit slot...", 15);
+  }
   await acquireSlot();
   const uuid = crypto.randomUUID();
   sessionStore.set(uuid, unpacked);
@@ -681,6 +736,7 @@ export async function auditZipBuffer(
         pageErrors.push(err.message);
       });
 
+      emit("Loading banner in isolated sandbox...", 22);
       const entryUrl = `${allowedPrefix}${unpacked.entryHtml}`;
       await page.goto(entryUrl, { waitUntil: "domcontentloaded", timeout: 10_000 });
 
@@ -718,15 +774,22 @@ export async function auditZipBuffer(
       let minimitextText = "";
       let hasNonDomVisuals = false;
       let minFontSizePx: number | null = null;
-      let worstContrastP10: number | null = null;
+      let worstSteadyContrastP10: number | null = null;
+      let worstAnyContrastP10: number | null = null;
       let bestContrastP10: number | null = null;
+      let seenSteadyOpacity = false;
       let clippedDesktop = false;
       let clippedOverflow = false;
       const clipDetailsSet = new Set<string>();
-      let lastFassLink: FassLinkInfo = { found: false, href: null, clickable: false };
+      let fassFound = false;
+      let fassHref: string | null = null;
+      let fassClickableCount = 0;
+      let fassBlockedCount = 0;
+      let fassOccludedBy: string | undefined;
 
       let bestShot: AuditScreenshot | null = null;
       let worstShot: AuditScreenshot | null = null;
+      let worstShotIsSteady = false;
 
       let lastPixelVisible = false;
       let lastDiffTimeSec = -999;
@@ -741,6 +804,8 @@ export async function auditZipBuffer(
       while (!timedOut) {
         const elapsedBannerMs = Date.now() - loopStartMs - totalPausedMs;
         const timeSec = Number((Math.max(0, elapsedBannerMs) / 1000).toFixed(2));
+        const pct = 25 + Math.round((Math.min(elapsedBannerMs, maxMs) / maxMs) * 60);
+        emit(`Sampling frames & contrast (${timeSec.toFixed(1)}s / ${config.maxDurationSec}s)...`, pct);
 
         const tick = await sampleDom(page, config.minimitextKeywords, config.viewportClipTolerancePx);
         if (tick.minimitextFound) {
@@ -754,17 +819,33 @@ export async function auditZipBuffer(
         if (tick.clippedViewport) clippedDesktop = true;
         if (tick.clippedOverflow) clippedOverflow = true;
         for (const n of tick.clipNotes) clipDetailsSet.add(n);
-        if (tick.fassLink.found) lastFassLink = tick.fassLink;
+        if (tick.fassLink.found) {
+          fassFound = true;
+          fassHref = tick.fassLink.href;
+          if (tick.domVisible) {
+            if (tick.fassLink.clickable) {
+              fassClickableCount += 1;
+            } else {
+              fassBlockedCount += 1;
+              if (tick.fassLink.occludedBy) fassOccludedBy = tick.fassLink.occludedBy;
+            }
+          }
+        }
 
+        const isSteady = tick.effectiveOpacity >= 0.95;
+        const isFirstSteady = isSteady && !seenSteadyOpacity;
         const isFinal = elapsedBannerMs >= maxMs;
         const shouldRunDiff =
           tick.domVisible &&
           tick.bbox !== null &&
           (lastDiffTimeSec < 0 ||
+            isFirstSteady ||
             bboxChanged(lastBbox, tick.bbox) ||
             (tick.topProbeSig !== lastTopProbeSig && timeSec - lastDiffTimeSec >= 0.4) ||
             timeSec - lastDiffTimeSec >= 1.0 ||
             isFinal);
+
+        if (isFirstSteady) seenSteadyOpacity = true;
 
         let frameContrastP10: number | undefined;
         let pixelVisible: boolean = tick.domVisible ? lastPixelVisible : false;
@@ -776,13 +857,17 @@ export async function auditZipBuffer(
             tick.bbox,
             finalVw,
             finalVh,
-            (s) =>
-              (!s.occluded &&
-                (worstContrastP10 === null ||
-                  s.p10Contrast < worstContrastP10 ||
-                  bestContrastP10 === null ||
-                  s.p10Contrast > bestContrastP10)) ||
-              (s.occluded && !worstShot),
+            (s) => {
+              if (s.occluded) return !worstShot;
+              const isNewBest = bestContrastP10 === null || s.p10Contrast > bestContrastP10;
+              const isNewWorst = isSteady
+                ? !worstShotIsSteady ||
+                  worstSteadyContrastP10 === null ||
+                  s.p10Contrast < worstSteadyContrastP10
+                : !worstShotIsSteady &&
+                  (worstAnyContrastP10 === null || s.p10Contrast < worstAnyContrastP10);
+              return isNewBest || isNewWorst;
+            },
           );
           totalPausedMs += Date.now() - pauseStart;
 
@@ -797,17 +882,35 @@ export async function auditZipBuffer(
 
             if (!sample.occluded) {
               frameContrastP10 = sample.p10Contrast;
-              if (worstContrastP10 === null || sample.p10Contrast < worstContrastP10) {
-                worstContrastP10 = sample.p10Contrast;
-                if (fullPng) {
-                  worstShot = {
-                    label: "worst",
-                    timeSec,
-                    contrastP10: sample.p10Contrast,
-                    dataUrl: `data:image/png;base64,${fullPng.toString("base64")}`,
-                    bbox: tick.bbox,
-                  };
+              if (worstAnyContrastP10 === null || sample.p10Contrast < worstAnyContrastP10) {
+                worstAnyContrastP10 = sample.p10Contrast;
+              }
+              if (isSteady) {
+                if (
+                  !worstShotIsSteady ||
+                  worstSteadyContrastP10 === null ||
+                  sample.p10Contrast < worstSteadyContrastP10
+                ) {
+                  worstSteadyContrastP10 = sample.p10Contrast;
+                  if (fullPng) {
+                    worstShotIsSteady = true;
+                    worstShot = {
+                      label: "worst",
+                      timeSec,
+                      contrastP10: sample.p10Contrast,
+                      dataUrl: `data:image/png;base64,${fullPng.toString("base64")}`,
+                      bbox: tick.bbox,
+                    };
+                  }
                 }
+              } else if (!worstShotIsSteady && fullPng) {
+                worstShot = {
+                  label: "worst",
+                  timeSec,
+                  contrastP10: sample.p10Contrast,
+                  dataUrl: `data:image/png;base64,${fullPng.toString("base64")}`,
+                  bbox: tick.bbox,
+                };
               }
               if (bestContrastP10 === null || sample.p10Contrast > bestContrastP10) {
                 bestContrastP10 = sample.p10Contrast;
@@ -849,6 +952,7 @@ export async function auditZipBuffer(
       // Mobile 320px width clipping check
       let clippedMobile320 = false;
       if (minimitextFound) {
+        emit("Checking 320px mobile clipping...", 88);
         await page.setViewportSize({ width: 320, height: Math.max(finalVh, 250) });
         const mobileTick = await sampleDom(
           page,
@@ -867,6 +971,14 @@ export async function auditZipBuffer(
         screenshots.push(worstShot);
       }
 
+      const fassLink: FassLinkInfo = {
+        found: fassFound,
+        href: fassHref,
+        clickable: fassClickableCount > 0 && fassBlockedCount === 0,
+        occludedBy: fassBlockedCount > 0 ? fassOccludedBy : undefined,
+      };
+      const worstContrastP10 = worstSteadyContrastP10 ?? worstAnyContrastP10;
+
       const obs: AuditObservation = {
         dimensions: { width: finalVw, height: finalVh },
         minimitextFound,
@@ -879,7 +991,7 @@ export async function auditZipBuffer(
         clippedOverflow,
         clippedMobile320,
         clipDetails: Array.from(clipDetailsSet),
-        fassLink: lastFassLink,
+        fassLink,
         blockedExternalUrls: Array.from(blockedExternalUrls),
         pageErrors,
       };
@@ -910,9 +1022,11 @@ export async function auditZipBuffer(
   // SSRF-safe live FASS check in Node AFTER releasing Playwright slot and session memory
   const { obs, screenshots, frames } = browserResult;
   if (!offline && config.checkLiveFassUrl && obs.fassLink.href) {
+    emit("Checking live fass.se URL...", 93);
     obs.fassLink.liveCheck = await checkLiveFassUrl(obs.fassLink.href);
   }
 
+  emit("Evaluating Sweden LER rules...", 97);
   const evaluated = evaluateRules(obs, config, offline);
 
   return {

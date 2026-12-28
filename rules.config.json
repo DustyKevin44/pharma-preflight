@@ -3,18 +3,23 @@
   "minContrastRatio": 4.5,
   "minVisibleDurationSec": 3.0,
   "sampleIntervalMs": 400,
-  "maxDurationSec": 8,
+  "maxDurationSec": 30,
   "viewportClipTolerancePx": 2,
   "minimitextKeywords": [
     "fass.se",
     "produktresumé",
+    "produktresume",
     "indikation",
     "förmån",
+    "subvention",
     "rx",
     "ef",
     "aktiv substans",
     "kontakt",
-    "spc"
+    "spc",
+    "smpc",
+    "receptbelagt",
+    "läkemedel"
   ],
   "checkLiveFassUrl": true
 }

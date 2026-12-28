@@ -35,7 +35,7 @@ export function diffAndMeasureContrast(pngA: Buffer, pngB: Buffer): ContrastSamp
     return { changedRatio: 0, occluded: true, p10Contrast: 0 };
   }
 
-  const deltas = new Uint8Array(totalPixels);
+  const scores = new Float32Array(totalPixels);
   const changedIndices: number[] = [];
 
   for (let y = 0; y < height; y++) {
@@ -47,10 +47,14 @@ export function diffAndMeasureContrast(pngA: Buffer, pngB: Buffer): ContrastSamp
         Math.abs(a.data[idxA + 1] - b.data[idxB + 1]),
         Math.abs(a.data[idxA + 2] - b.data[idxB + 2]),
       );
-      const pIdx = y * width + x;
-      deltas[pIdx] = d;
       if (d >= 4) {
+        const pIdx = y * width + x;
         changedIndices.push(pIdx);
+        scores[pIdx] =
+          contrastRatio(
+            [a.data[idxA], a.data[idxA + 1], a.data[idxA + 2]],
+            [b.data[idxB], b.data[idxB + 1], b.data[idxB + 2]],
+          ) - 1;
       }
     }
   }
@@ -64,10 +68,10 @@ export function diffAndMeasureContrast(pngA: Buffer, pngB: Buffer): ContrastSamp
     };
   }
 
-  // Isolate strongest glyph core pixels using a separable 9x9 local max delta filter
-  // so anti-aliased fringes and thin tips at 10px are excluded without discarding gradient regions.
-  const radius = 4;
-  const horizMax = new Uint8Array(totalPixels);
+  // Score glyph spines by WCAG contrast excess (contrastRatio - 1) over a separable
+  // 13x13 local max window so ClearType single-subpixel fringes are excluded accurately.
+  const radius = 6;
+  const horizMax = new Float32Array(totalPixels);
   for (let y = 0; y < height; y++) {
     const rowOff = y * width;
     for (let x = 0; x < width; x++) {
@@ -75,14 +79,14 @@ export function diffAndMeasureContrast(pngA: Buffer, pngB: Buffer): ContrastSamp
       const xStart = Math.max(0, x - radius);
       const xEnd = Math.min(width - 1, x + radius);
       for (let nx = xStart; nx <= xEnd; nx++) {
-        const nd = deltas[rowOff + nx];
-        if (nd > m) m = nd;
+        const s = scores[rowOff + nx];
+        if (s > m) m = s;
       }
       horizMax[rowOff + x] = m;
     }
   }
 
-  const coreIndices: number[] = [];
+  const coreRatios: number[] = [];
   for (const pIdx of changedIndices) {
     const x = pIdx % width;
     const y = (pIdx - x) / width;
@@ -90,32 +94,22 @@ export function diffAndMeasureContrast(pngA: Buffer, pngB: Buffer): ContrastSamp
     const yStart = Math.max(0, y - radius);
     const yEnd = Math.min(height - 1, y + radius);
     for (let ny = yStart; ny <= yEnd; ny++) {
-      const nd = horizMax[ny * width + x];
-      if (nd > maxLocal) maxLocal = nd;
+      const s = horizMax[ny * width + x];
+      if (s > maxLocal) maxLocal = s;
     }
-    if (deltas[pIdx] >= 0.85 * maxLocal) {
-      coreIndices.push(pIdx);
+    if (maxLocal > 0 && scores[pIdx] >= 0.9 * maxLocal) {
+      coreRatios.push(scores[pIdx] + 1);
     }
   }
 
-  const sampleIndices = coreIndices.length >= 10 ? coreIndices : changedIndices;
-  const ratios: number[] = [];
-
-  for (const pIdx of sampleIndices) {
-    const x = pIdx % width;
-    const y = (pIdx - x) / width;
-    const idxA = (y * a.width + x) * 4;
-    const idxB = (y * b.width + x) * 4;
-    const ratio = contrastRatio(
-      [a.data[idxA], a.data[idxA + 1], a.data[idxA + 2]],
-      [b.data[idxB], b.data[idxB + 1], b.data[idxB + 2]],
-    );
-    ratios.push(ratio);
-  }
+  const ratios =
+    coreRatios.length >= 10
+      ? coreRatios
+      : changedIndices.map((pIdx) => scores[pIdx] + 1);
 
   ratios.sort((r1, r2) => r1 - r2);
   const n = ratios.length;
-  const p10Contrast = ratios[Math.floor(0.1 * (n - 1))];
+  const p10Contrast = n > 0 ? ratios[Math.floor(0.1 * (n - 1))] : 0;
 
   return {
     changedRatio,

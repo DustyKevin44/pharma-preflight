@@ -50,7 +50,7 @@ Exit codes: `0` on `PASS`/`WARN`, `1` on `FAIL`, `2` on invalid input or CLI/ser
 | `minContrastRatio` | `4.5` | Minimum P10 WCAG 2.1 contrast ratio |
 | `minVisibleDurationSec` | `3.0` | Minimum longest continuous visible run (s) |
 | `sampleIntervalMs` | `400` | DOM sampling interval (ms) |
-| `maxDurationSec` | `8` | Scan duration (s, configurable up to `30`) |
+| `maxDurationSec` | `30` | Scan duration (s, configurable up to `30`) |
 | `viewportClipTolerancePx` | `2` | Viewport and overflow truncation tolerance (px) |
 | `checkLiveFassUrl` | `true` | HEAD/GET check for linked `fass.se` URLs in online mode |
 

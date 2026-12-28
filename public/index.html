@@ -223,6 +223,35 @@
       border: 2px solid #c93b3b;
       pointer-events: none;
     }
+    .progress-wrap {
+      display: none;
+      margin-bottom: 14px;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+    }
+    .progress-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    progress#progressBar {
+      width: 100%;
+      height: 8px;
+      appearance: none;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      background: #f2f4f7;
+      overflow: hidden;
+    }
+    progress#progressBar::-webkit-progress-bar { background: #f2f4f7; }
+    progress#progressBar::-webkit-progress-value { background: var(--accent); transition: width 0.2s ease; }
+    progress#progressBar::-moz-progress-bar { background: var(--accent); }
     footer {
       margin-top: 28px;
       padding-top: 14px;
@@ -291,7 +320,13 @@
     </div>
 
     <div id="errorBox" class="error-box"></div>
-    <div id="statusMsg" class="meta" style="margin-bottom: 12px;"></div>
+    <div id="progressWrap" class="progress-wrap no-print">
+      <div class="progress-head">
+        <span id="statusMsg">Starting...</span>
+        <span id="progressPct">0%</span>
+      </div>
+      <progress id="progressBar" max="100" value="0"></progress>
+    </div>
 
     <div id="results" class="panel" style="display: none;">
       <div class="result-head">
@@ -331,8 +366,23 @@
     const fileInput = document.getElementById("fileInput");
     const offlineToggle = document.getElementById("offlineToggle");
     const errorBox = document.getElementById("errorBox");
+    const progressWrap = document.getElementById("progressWrap");
     const statusMsg = document.getElementById("statusMsg");
+    const progressPct = document.getElementById("progressPct");
+    const progressBar = document.getElementById("progressBar");
+    const sampleButtons = document.querySelectorAll("[data-sample]");
     const results = document.getElementById("results");
+
+    function setProgress(step, pct) {
+      progressWrap.style.display = "block";
+      statusMsg.textContent = step;
+      progressPct.textContent = `${pct}%`;
+      progressBar.value = pct;
+    }
+
+    function hideProgress() {
+      progressWrap.style.display = "none";
+    }
 
     async function loadConfig() {
       try {
@@ -372,8 +422,9 @@
 
     async function runAuditFile(file) {
       clearError();
-      statusMsg.textContent = `Auditing ${file.name}...`;
+      setProgress(`Uploading ${file.name}...`, 4);
       results.style.display = "none";
+      sampleButtons.forEach((b) => (b.disabled = true));
 
       const form = new FormData();
       form.append("file", file);
@@ -381,37 +432,64 @@
       if (offlineToggle.checked) form.append("offline", "true");
 
       try {
-        const res = await fetch("/api/audit", { method: "POST", body: form });
-        const body = await res.json();
-        if (!res.ok) {
+        const res = await fetch("/api/audit", {
+          method: "POST",
+          headers: { Accept: "application/x-ndjson" },
+          body: form,
+        });
+        if (!res.ok || !res.body) {
+          const body = await res.json().catch(() => ({}));
+          hideProgress();
           showError(body.error || `HTTP ${res.status}`);
-          statusMsg.textContent = "";
           return;
         }
-        statusMsg.textContent = "";
-        renderReport(body);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const msg = JSON.parse(line);
+            if (msg.type === "progress") {
+              setProgress(msg.step, msg.pct);
+            } else if (msg.type === "result") {
+              hideProgress();
+              renderReport(msg.report);
+            } else if (msg.type === "error") {
+              hideProgress();
+              showError(msg.error || "Audit failed");
+            }
+          }
+        }
       } catch (err) {
-        statusMsg.textContent = "";
+        hideProgress();
         showError(err instanceof Error ? err.message : "Network error");
+      } finally {
+        sampleButtons.forEach((b) => (b.disabled = false));
       }
     }
 
     async function runSample(name) {
       clearError();
-      statusMsg.textContent = `Loading sample ${name}...`;
+      setProgress(`Loading sample ${name}...`, 2);
       try {
         const res = await fetch(`/api/samples/${encodeURIComponent(name)}`);
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
+          hideProgress();
           showError(body.error || `Sample failed (HTTP ${res.status})`);
-          statusMsg.textContent = "";
           return;
         }
         const blob = await res.blob();
         const file = new File([blob], `${name}.zip`, { type: "application/zip" });
         await runAuditFile(file);
       } catch (err) {
-        statusMsg.textContent = "";
+        hideProgress();
         showError(err instanceof Error ? err.message : "Failed to load sample");
       }
     }

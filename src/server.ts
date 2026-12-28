@@ -120,6 +120,43 @@ app.post(
 
     const zipBuffer = Buffer.from(await file.arrayBuffer());
 
+    if (c.req.header("accept")?.includes("application/x-ndjson")) {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const send = (payload: unknown) => {
+            controller.enqueue(encoder.encode(`${JSON.stringify(payload)}\n`));
+          };
+          try {
+            const report = await auditZipBuffer(zipBuffer, {
+              offline,
+              configOverrides,
+              onProgress: (step, pct) => send({ type: "progress", step, pct }),
+            });
+            send({ type: "result", report });
+          } catch (err) {
+            if (err instanceof UnpackError || err instanceof QueueFullError) {
+              send({ type: "error", error: err.message, code: err.code });
+            } else {
+              send({
+                type: "error",
+                error: err instanceof Error ? err.message : "Internal audit error",
+              });
+            }
+          } finally {
+            controller.close();
+          }
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/x-ndjson; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
     try {
       const report = await auditZipBuffer(zipBuffer, { offline, configOverrides });
       return c.json(report, 200);

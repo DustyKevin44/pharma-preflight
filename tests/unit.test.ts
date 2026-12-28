@@ -178,6 +178,17 @@ describe("rules.ts", () => {
     expect(detectLerTokens("EF 04/2025").reimbursement).toBe("EF");
     expect(detectLerTokens("EF 04/2025").spcDate).toBe("04/2025");
     expect(detectLerTokens("F okt. 2024").spcDate).toMatch(/okt\.?\s+2024/i);
+    expect(detectLerTokens("Receptbelagt läkemedel. Ingår inte i läkemedelsförmånerna. 2025.09").hasRx).toBe(true);
+    expect(detectLerTokens("Receptbelagt läkemedel. Ingår inte i läkemedelsförmånerna. 2025.09").reimbursement).toBe("EF");
+    expect(detectLerTokens("Receptbelagt läkemedel. Ingår inte i läkemedelsförmånerna. 2025.09").spcDate).toBe("2025.09");
+    expect(detectLerTokens("Ingår i läkemedelsförmånerna. 11.2025").reimbursement).toBe("F");
+    expect(detectLerTokens("Ingår i läkemedelsförmånerna. 11.2025").spcDate).toBe("11.2025");
+    expect(detectLerTokens("Subventioneras endast vid svår sjukdom").reimbursement).toBe("(F)");
+  });
+
+  it("rejects Veeva approval job codes as SPC dates", () => {
+    expect(detectLerTokens("SE-FCT-2025-01 Rx, F. fass.se").spcDate).toBeNull();
+    expect(detectLerTokens("SE-11-2025 Rx, F. fass.se").spcDate).toBeNull();
   });
 
   it("computes longest continuous visible run (not fragmented flicker)", () => {
@@ -274,5 +285,20 @@ describe("server.ts HTTP routes", () => {
     const bigRes = await app.request(req);
     expect(bigRes.status).toBe(400);
     expect((await bigRes.json()).code).toBe("PAYLOAD_TOO_LARGE");
+
+    const streamFd = new FormData();
+    streamFd.append("file", new Blob([Buffer.from("not-a-zip")], { type: "application/zip" }), "bad.zip");
+    const streamRes = await app.request("/api/audit?offline=true", {
+      method: "POST",
+      headers: { Accept: "application/x-ndjson" },
+      body: streamFd,
+    });
+    expect(streamRes.status).toBe(200);
+    const events = (await streamRes.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(events[0]).toMatchObject({ type: "progress", pct: 10 });
+    expect(events[events.length - 1]).toMatchObject({ type: "error", code: "INVALID_ZIP" });
   });
 });

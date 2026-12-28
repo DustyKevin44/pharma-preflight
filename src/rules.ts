@@ -64,9 +64,11 @@ export function mergeConfig(
 
 export interface LerTokenMatch {
   hasRx: boolean;
+  rxLabel: string | null;
   reimbursement: "F" | "EF" | "(F)" | null;
   hasParentheticalFWithoutLimitation: boolean;
   hasBlackTriangle: boolean;
+  hasMonitoringStatement: boolean;
   spcDate: string | null;
   hasFass: boolean;
 }
@@ -74,8 +76,11 @@ export interface LerTokenMatch {
 const SWEDISH_MONTHS =
   "(?:januari|februari|mars|april|maj|juni|juli|augusti|september|oktober|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|okt|nov|dec)\\.?";
 
-const SPC_YEAR_MONTH_RE = /(?<!\d)((?:19|20)\d{2})-(0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?!\d)/;
-const SPC_MONTH_SLASH_YEAR_RE = /(?<!\d)(0?[1-9]|1[0-2])[/-]((?:19|20)\d{2})(?!\d)/;
+// Negative lookbehind rejects '-' so Veeva job codes like SE-FCT-2025-01 or SE-11-2025 don't match.
+const SPC_YEAR_MONTH_RE =
+  /(?<![\p{L}\p{N}-])((?:19|20)\d{2})[-/.](0[1-9]|1[0-2])(?:[-/.](?:0[1-9]|[12]\d|3[01]))?(?![\p{L}\p{N}-])/u;
+const SPC_MONTH_SLASH_YEAR_RE =
+  /(?<![\p{L}\p{N}-])(0?[1-9]|1[0-2])[-/.]((?:19|20)\d{2})(?![\p{L}\p{N}-])/u;
 const SPC_SWEDISH_MONTH_YEAR_RE = new RegExp(
   `(?<![\\p{L}\\p{N}])(${SWEDISH_MONTHS})\\s+((?:19|20)\\d{2})(?!\\d)`,
   "iu",
@@ -85,30 +90,44 @@ const SPC_YEAR_SWEDISH_MONTH_RE = new RegExp(
   "iu",
 );
 
-const RX_RE = /(?<![\p{L}\p{N}])Rx(?![\p{L}\p{N}])/iu;
+const RX_RE = /(?<![\p{L}\p{N}])(?:Rx|receptbelag(?:t|da))(?![\p{L}\p{N}])/iu;
 const PAREN_F_RE = /(?<![\p{L}\p{N}])\(F\)(?![\p{L}\p{N}])/u;
 const EF_RE = /(?<![\p{L}\p{N}])EF(?![\p{L}\p{N}])/u;
 const STANDALONE_F_RE = /(?<![\p{L}\p{N}(])F(?![\p{L}\p{N})])/u;
+const SPELLED_EF_RE =
+  /(?:ingår\s+(?:ej|inte)\s+i\s+(?:läkemedelsförmånerna|högkostnadsskyddet)|utan\s+förmån)/iu;
+const SPELLED_PAREN_F_RE =
+  /(?:begränsad\s+(?:förmån|subvention)|subventioneras\s+endast)/iu;
+const SPELLED_F_RE =
+  /ingår\s+i\s+(?:läkemedelsförmånerna|högkostnadsskyddet)/iu;
 const LIMITATION_CUE_RE = /begräns|subventioner|endast\s+(?:för|vid)|förmån(?:en|er)?\s+gäller/iu;
 const FASS_RE = /(?<![\p{L}\p{N}])(?:https?:\/\/)?(?:www\.)?fass\.se(?:\/[^\s,;)"]*)?/iu;
 const TRIANGLE_RE = /[▼▾]/u;
+const MONITORING_RE = /utökad\s+övervakning/iu;
 
 export function detectLerTokens(rawText: string): LerTokenMatch {
   const text = rawText.normalize("NFC");
-  const hasRx = RX_RE.test(text);
+  const rxMatch = text.match(RX_RE);
+  const hasRx = rxMatch !== null;
+  const rxLabel = rxMatch
+    ? /^rx$/i.test(rxMatch[0])
+      ? "Rx"
+      : "Receptbelagt"
+    : null;
 
   let reimbursement: "F" | "EF" | "(F)" | null = null;
-  if (PAREN_F_RE.test(text)) {
+  if (PAREN_F_RE.test(text) || SPELLED_PAREN_F_RE.test(text)) {
     reimbursement = "(F)";
-  } else if (EF_RE.test(text)) {
+  } else if (EF_RE.test(text) || SPELLED_EF_RE.test(text)) {
     reimbursement = "EF";
-  } else if (STANDALONE_F_RE.test(text)) {
+  } else if (STANDALONE_F_RE.test(text) || SPELLED_F_RE.test(text)) {
     reimbursement = "F";
   }
 
   const hasParentheticalFWithoutLimitation =
     reimbursement === "(F)" && !LIMITATION_CUE_RE.test(text);
   const hasBlackTriangle = TRIANGLE_RE.test(text);
+  const hasMonitoringStatement = MONITORING_RE.test(text);
 
   let spcDate: string | null = null;
   const ym = text.match(SPC_YEAR_MONTH_RE);
@@ -135,9 +154,11 @@ export function detectLerTokens(rawText: string): LerTokenMatch {
 
   return {
     hasRx,
+    rxLabel,
     reimbursement,
     hasParentheticalFWithoutLimitation,
     hasBlackTriangle,
+    hasMonitoringStatement,
     spcDate,
     hasFass,
   };
@@ -297,7 +318,9 @@ export function evaluateRules(
     fixHint:
       clipStatus === "PASS"
         ? "—"
-        : "Remove overflow:hidden/ellipsis truncation or reduce copy so all minimitext stays fully inside the banner bounds (and fits 320 px mobile width).",
+        : obs.clippedMobile320 && !obs.clippedDesktop && !obs.clippedOverflow && obs.dimensions.width > 320
+          ? `Desktop format (${obs.dimensions.width}×${obs.dimensions.height}) exceeds 320 px mobile width — serve a ≤320 px creative for mobile placements.`
+          : "Remove overflow:hidden/ellipsis truncation or reduce copy so all minimitext stays fully inside the banner bounds (and fits 320 px mobile width).",
   });
 
   // 5. Mandatory Swedish LER tokens
@@ -307,11 +330,11 @@ export function evaluateRules(
     id: "ler_rx",
     name: "Prescription Status (Rx)",
     status: tokens.hasRx ? "PASS" : "FAIL",
-    measured: tokens.hasRx ? "Found: Rx" : "Missing",
-    threshold: "Standalone 'Rx' token",
+    measured: tokens.hasRx ? `Found: ${tokens.rxLabel}` : "Missing",
+    threshold: "Standalone 'Rx' or 'Receptbelagt'",
     fixHint: tokens.hasRx
       ? "—"
-      : "Add the standalone prescription status marker 'Rx' in the minimitext.",
+      : "Add the standalone prescription status marker 'Rx' (or 'Receptbelagt') in the minimitext.",
   });
 
   const reimbInfo = tokens.hasParentheticalFWithoutLimitation
@@ -320,7 +343,9 @@ export function evaluateRules(
   if (reimbInfo) infoNotes.push(reimbInfo);
   if (tokens.hasBlackTriangle) {
     infoNotes.push(
-      "Black inverted triangle (▼) detected — confirm additional monitoring statement is included per EMA/LER.",
+      tokens.hasMonitoringStatement
+        ? "Black inverted triangle (▼) detected with EU additional monitoring statement ('utökad övervakning')."
+        : "Black inverted triangle (▼) detected — confirm additional monitoring statement ('utökad övervakning') is included per EMA/LER.",
     );
   }
   rules.push({
@@ -367,7 +392,9 @@ export function evaluateRules(
       ? "No <a href> to fass.se"
       : obs.fassLink.clickable
         ? `Clickable (${obs.fassLink.href ?? "fass.se"})`
-        : `Blocked by ${obs.fassLink.occludedBy ?? "overlay"}`,
+        : obs.fassLink.occludedBy
+          ? `Blocked by ${obs.fassLink.occludedBy}`
+          : "FASS link was not visible during sampling",
     threshold: "Unobstructed <a href> to fass.se",
     fixHint: fassClickable
       ? "—"
