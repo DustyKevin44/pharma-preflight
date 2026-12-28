@@ -1,0 +1,28 @@
+{
+  "name": "pharma-preflight",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/server.ts",
+    "dev": "tsx watch src/server.ts",
+    "audit": "tsx src/cli.ts",
+    "build-fixtures": "tsx scripts/build-fixtures.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.13.7",
+    "hono": "^4.6.14",
+    "jszip": "^3.10.1",
+    "playwright": "^1.49.1",
+    "pngjs": "^7.0.0",
+    "tsx": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/pngjs": "^6.0.5",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

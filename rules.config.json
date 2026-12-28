@@ -1,0 +1,20 @@
+{
+  "minFontSizePx": 9,
+  "minContrastRatio": 4.5,
+  "minVisibleDurationSec": 3.0,
+  "sampleIntervalMs": 400,
+  "maxDurationSec": 8,
+  "viewportClipTolerancePx": 2,
+  "minimitextKeywords": [
+    "fass.se",
+    "produktresumé",
+    "indikation",
+    "förmån",
+    "rx",
+    "ef",
+    "aktiv substans",
+    "kontakt",
+    "spc"
+  ],
+  "checkLiveFassUrl": true
+}

@@ -1,0 +1,900 @@
+import crypto from "node:crypto";
+import http from "node:http";
+import { chromium, Browser, BrowserContext, Page } from "playwright";
+import { diffAndMeasureContrast } from "./contrast.js";
+import {
+  evaluateRules,
+  isAllowlistedFassUrl,
+  loadDefaultConfig,
+  mergeConfig,
+} from "./rules.js";
+import {
+  AuditObservation,
+  AuditReport,
+  AuditScreenshot,
+  BBox,
+  FassLinkInfo,
+  FrameSample,
+  LiveCheckResult,
+  QueueFullError,
+  RuleConfig,
+  UnpackResult,
+  UnpackedFile,
+} from "./types.js";
+import { lookupAsset, unpackZip } from "./unpack.js";
+
+const MAX_CONCURRENT_AUDITS = 2;
+const MAX_QUEUE_SIZE = 5;
+const AUDIT_TIMEOUT_MS = 20_000;
+const FASS_TIMEOUT_MS = 5_000;
+
+const sessionStore = new Map<string, UnpackResult>();
+let externalServerPort: number | null = null;
+let ephemeralServer: http.Server | null = null;
+let ephemeralServerPort: number | null = null;
+
+let sharedBrowser: Browser | null = null;
+let browserLaunchPromise: Promise<Browser> | null = null;
+
+let activeAudits = 0;
+const waitQueue: Array<() => void> = [];
+
+export function setExternalServerPort(port: number | null): void {
+  externalServerPort = port;
+}
+
+export function getSessionFile(uuid: string, rawSubPath: string): UnpackedFile | null {
+  const unpacked = sessionStore.get(uuid);
+  if (!unpacked) return null;
+  return lookupAsset(unpacked, rawSubPath);
+}
+
+async function ensureSandboxPort(): Promise<number> {
+  if (externalServerPort !== null) return externalServerPort;
+  if (ephemeralServer && ephemeralServerPort !== null) return ephemeralServerPort;
+
+  const server = http.createServer((req, res) => {
+    const reqUrl = req.url ?? "/";
+    const match = reqUrl.match(/^\/s\/([0-9a-f-]{36})\/(.*)$/i);
+    if (!match) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Not found");
+      return;
+    }
+    const [, uuid, subPath] = match;
+    const file = getSessionFile(uuid, subPath);
+    if (!file) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Not found");
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": file.mime,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end(file.data);
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+
+  const addr = server.address();
+  if (!addr || typeof addr === "string") {
+    server.close();
+    throw new Error("Failed to bind ephemeral sandbox server.");
+  }
+  ephemeralServer = server;
+  ephemeralServerPort = addr.port;
+  return addr.port;
+}
+
+async function getBrowser(): Promise<Browser> {
+  if (sharedBrowser && sharedBrowser.isConnected()) return sharedBrowser;
+  if (browserLaunchPromise) return browserLaunchPromise;
+
+  browserLaunchPromise = chromium
+    .launch({
+      headless: true,
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    })
+    .then((b) => {
+      sharedBrowser = b;
+      b.on("disconnected", () => {
+        if (sharedBrowser === b) sharedBrowser = null;
+      });
+      return b;
+    })
+    .finally(() => {
+      browserLaunchPromise = null;
+    });
+
+  return browserLaunchPromise;
+}
+
+export async function closeAuditEngine(): Promise<void> {
+  if (sharedBrowser) {
+    const b = sharedBrowser;
+    sharedBrowser = null;
+    await b.close().catch(() => {});
+  }
+  if (ephemeralServer) {
+    const s = ephemeralServer;
+    ephemeralServer = null;
+    ephemeralServerPort = null;
+    await new Promise<void>((resolve) => s.close(() => resolve()));
+  }
+}
+
+async function acquireSlot(): Promise<void> {
+  if (activeAudits < MAX_CONCURRENT_AUDITS) {
+    activeAudits += 1;
+    return;
+  }
+  if (waitQueue.length >= MAX_QUEUE_SIZE) {
+    throw new QueueFullError();
+  }
+  await new Promise<void>((resolve) => {
+    waitQueue.push(() => {
+      activeAudits += 1;
+      resolve();
+    });
+  });
+}
+
+function releaseSlot(): void {
+  activeAudits = Math.max(0, activeAudits - 1);
+  const next = waitQueue.shift();
+  if (next) next();
+}
+
+async function checkLiveFassUrl(href: string): Promise<LiveCheckResult> {
+  if (!isAllowlistedFassUrl(href)) {
+    return {
+      checked: true,
+      ok: false,
+      skippedReason: "URL is not an allowlisted https://(www.)fass.se address",
+    };
+  }
+
+  try {
+    let res = await fetch(href, {
+      method: "HEAD",
+      redirect: "manual",
+      signal: AbortSignal.timeout(FASS_TIMEOUT_MS),
+    });
+
+    if (res.status === 405) {
+      res = await fetch(href, {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(FASS_TIMEOUT_MS),
+      });
+      await res.body?.cancel().catch(() => {});
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      if (location) {
+        try {
+          const resolved = new URL(location, href).toString();
+          if (!isAllowlistedFassUrl(resolved)) {
+            return {
+              checked: true,
+              ok: false,
+              status: res.status,
+              error: `Redirect left fass.se allowlist (${resolved})`,
+            };
+          }
+        } catch {
+          return { checked: true, ok: false, status: res.status, error: "Invalid redirect URL" };
+        }
+      }
+      return { checked: true, ok: true, status: res.status };
+    }
+
+    return {
+      checked: true,
+      ok: res.status >= 200 && res.status < 300,
+      status: res.status,
+    };
+  } catch (err) {
+    return {
+      checked: true,
+      ok: false,
+      error: err instanceof Error ? err.message : "Network error",
+    };
+  }
+}
+
+interface DomTickResult {
+  minimitextFound: boolean;
+  minimitextText: string;
+  hasNonDomVisuals: boolean;
+  domVisible: boolean;
+  bbox: BBox | null;
+  minFontSizePx: number | null;
+  clippedViewport: boolean;
+  clippedOverflow: boolean;
+  clipNotes: string[];
+  topProbeSig: string;
+  fassLink: FassLinkInfo;
+}
+
+function clampClip(bbox: BBox, vw: number, vh: number): BBox | null {
+  const x = Math.max(0, Math.floor(bbox.x));
+  const y = Math.max(0, Math.floor(bbox.y));
+  const right = Math.min(vw, Math.ceil(bbox.x + bbox.width));
+  const bottom = Math.min(vh, Math.ceil(bbox.y + bbox.height));
+  const width = right - x;
+  const height = bottom - y;
+  if (width < 1 || height < 1) return null;
+  return { x, y, width, height };
+}
+
+function bboxChanged(a: BBox | null, b: BBox | null): boolean {
+  if (!a || !b) return a !== b;
+  return (
+    Math.abs(a.x - b.x) >= 2 ||
+    Math.abs(a.y - b.y) >= 2 ||
+    Math.abs(a.width - b.width) >= 2 ||
+    Math.abs(a.height - b.height) >= 2
+  );
+}
+
+async function sampleDom(
+  page: Page,
+  keywords: string[],
+  tol: number,
+): Promise<DomTickResult> {
+  return page.evaluate(
+    ({ kwList, tolerance }) => {
+      const lowerKeywords = kwList.map((k) => k.toLowerCase().normalize("NFC"));
+
+      function countKeywordHits(raw: string): number {
+        const norm = raw.normalize("NFC").toLowerCase();
+        let hits = 0;
+        for (const kw of lowerKeywords) {
+          if (kw.length <= 2) {
+            const re = new RegExp(`(?<![\\p{L}\\p{N}])${kw}(?![\\p{L}\\p{N}])`, "iu");
+            if (re.test(norm)) hits += 1;
+          } else if (norm.includes(kw)) {
+            hits += 1;
+          }
+        }
+        return hits;
+      }
+
+      function isVisibleElement(el: Element): boolean {
+        let cur: Element | null = el;
+        while (cur && cur !== document.documentElement) {
+          const cs = getComputedStyle(cur);
+          if (cs.display === "none" || cs.visibility === "hidden") return false;
+          const op = Number.parseFloat(cs.opacity);
+          if (Number.isFinite(op) && op <= 0.05) return false;
+          cur = cur.parentElement;
+        }
+        return true;
+      }
+
+      function getCumulativeScale(el: Element): number {
+        let scale = 1;
+        let cur: Element | null = el;
+        while (cur && cur !== document.documentElement) {
+          const cs = getComputedStyle(cur);
+          if (cs.transform && cs.transform !== "none") {
+            try {
+              const m = new DOMMatrix(cs.transform);
+              const sx = Math.hypot(m.a, m.b);
+              const sy = Math.hypot(m.c, m.d);
+              const minS = Math.min(sx, sy);
+              if (Number.isFinite(minS) && minS > 0) scale *= minS;
+            } catch {
+              // ignore unparseable transform
+            }
+          }
+          cur = cur.parentElement;
+        }
+        return scale;
+      }
+
+      function describeEl(el: Element | null): string {
+        if (!el) return "none";
+        const tag = el.tagName.toLowerCase();
+        const id = el.id ? `#${el.id}` : "";
+        const cls =
+          typeof el.className === "string" && el.className.trim()
+            ? `.${el.className.trim().split(/\s+/)[0]}`
+            : "";
+        return `${tag}${id}${cls}`;
+      }
+
+      // Clear previous tag
+      document.querySelectorAll("[data-preflight-minimitext]").forEach((el) => {
+        el.removeAttribute("data-preflight-minimitext");
+      });
+
+      const hasNonDomVisuals =
+        document.querySelector("canvas, img, svg") !== null;
+
+      const SKIP_TAGS = new Set([
+        "SCRIPT",
+        "STYLE",
+        "NOSCRIPT",
+        "TEMPLATE",
+        "META",
+        "LINK",
+        "TITLE",
+      ]);
+
+      function getReadableText(root: Element): string {
+        const parts: string[] = [];
+        const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let n: Node | null;
+        while ((n = tw.nextNode())) {
+          let cur: Element | null = n.parentElement;
+          let skip = false;
+          while (cur && cur !== root.parentElement) {
+            if (SKIP_TAGS.has(cur.tagName)) {
+              skip = true;
+              break;
+            }
+            cur = cur.parentElement;
+          }
+          if (!skip && n.textContent) parts.push(n.textContent);
+        }
+        return parts.join(" ").normalize("NFC").replace(/\s+/g, " ").trim();
+      }
+
+      // Find tightest DOM container matching >= 2 keywords and >= 30 chars
+      const allEls = Array.from(document.body.querySelectorAll("*"));
+      const candidates: Element[] = [];
+      for (const el of allEls) {
+        if (SKIP_TAGS.has(el.tagName)) {
+          continue;
+        }
+        const text = getReadableText(el);
+        if (text.length < 30) continue;
+        if (countKeywordHits(text) >= 2) {
+          candidates.push(el);
+        }
+      }
+
+      let minimitextEl: Element | null = null;
+      for (const cand of candidates) {
+        const hasQualifyingDescendant = candidates.some(
+          (other) => other !== cand && cand.contains(other),
+        );
+        if (!hasQualifyingDescendant) {
+          minimitextEl = cand;
+          break;
+        }
+      }
+
+      // Fallback to body if body itself qualifies
+      if (!minimitextEl) {
+        const bodyText = getReadableText(document.body);
+        if (bodyText.length >= 30 && countKeywordHits(bodyText) >= 2) {
+          minimitextEl = document.body;
+        }
+      }
+
+      // Check clickTag presence
+      const winAny = window as unknown as Record<string, unknown>;
+      const hasClickTag =
+        typeof winAny.clickTag === "string" ||
+        typeof winAny.clickTAG === "string";
+
+      // Inspect FASS link
+      const links = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
+      const fassAnchor =
+        links.find((a) => /fass\.se/i.test(a.getAttribute("href") ?? "")) ?? null;
+      const fassLink: {
+        found: boolean;
+        href: string | null;
+        clickable: boolean;
+        occludedBy?: string;
+        hasClickTag: boolean;
+      } = {
+        found: fassAnchor !== null,
+        href: fassAnchor ? fassAnchor.href : null,
+        clickable: false,
+        hasClickTag,
+      };
+
+      if (fassAnchor) {
+        const r = fassAnchor.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && isVisibleElement(fassAnchor)) {
+          const cx = Math.min(window.innerWidth - 1, Math.max(0, r.left + r.width / 2));
+          const cy = Math.min(window.innerHeight - 1, Math.max(0, r.top + r.height / 2));
+          const stack = document.elementsFromPoint(cx, cy);
+          const top = stack[0] ?? null;
+          if (top && (top === fassAnchor || fassAnchor.contains(top) || top.contains(fassAnchor))) {
+            fassLink.clickable = true;
+          } else {
+            fassLink.clickable = false;
+            fassLink.occludedBy = describeEl(top);
+          }
+        }
+      }
+
+      if (!minimitextEl) {
+        return {
+          minimitextFound: false,
+          minimitextText: "",
+          hasNonDomVisuals,
+          domVisible: false,
+          bbox: null,
+          minFontSizePx: null,
+          clippedViewport: false,
+          clippedOverflow: false,
+          clipNotes: [],
+          topProbeSig: "none",
+          fassLink,
+        };
+      }
+
+      minimitextEl.setAttribute("data-preflight-minimitext", "1");
+      const minimitextText = getReadableText(minimitextEl);
+
+      const rect = minimitextEl.getBoundingClientRect();
+      const domVisible =
+        rect.width > 1 && rect.height > 1 && isVisibleElement(minimitextEl);
+
+      // Minimum effective font size across visible text nodes inside minimitext
+      let minFontSizePx: number | null = null;
+      const walker = document.createTreeWalker(minimitextEl, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      while ((node = walker.nextNode())) {
+        if (!node.textContent || node.textContent.trim().length === 0) continue;
+        const parent = node.parentElement;
+        if (!parent || !isVisibleElement(parent)) continue;
+        const cs = getComputedStyle(parent);
+        const fs = Number.parseFloat(cs.fontSize);
+        if (!Number.isFinite(fs) || fs <= 0) continue;
+        const effective = fs * getCumulativeScale(parent);
+        if (minFontSizePx === null || effective < minFontSizePx) {
+          minFontSizePx = effective;
+        }
+      }
+
+      // Clipping checks
+      const clipNotes: string[] = [];
+      let clippedViewport = false;
+      if (domVisible) {
+        if (
+          rect.left < -tolerance ||
+          rect.top < -tolerance ||
+          rect.right > window.innerWidth + tolerance ||
+          rect.bottom > window.innerHeight + tolerance
+        ) {
+          clippedViewport = true;
+          clipNotes.push(
+            `Viewport overflow (bbox ${Math.round(rect.left)},${Math.round(rect.top)}..${Math.round(rect.right)},${Math.round(rect.bottom)} vs ${window.innerWidth}×${window.innerHeight})`,
+          );
+        }
+      }
+
+      let clippedOverflow = false;
+      const overflowEls = [minimitextEl, ...Array.from(minimitextEl.querySelectorAll("*"))];
+      for (const el of overflowEls) {
+        const cs = getComputedStyle(el);
+        const clipsX = cs.overflowX === "hidden" || cs.overflowX === "clip";
+        const clipsY = cs.overflowY === "hidden" || cs.overflowY === "clip";
+        if (clipsX && el.scrollWidth > el.clientWidth + tolerance) {
+          clippedOverflow = true;
+          clipNotes.push(`Horizontal truncation in ${describeEl(el)}`);
+          break;
+        }
+        if (clipsY && el.scrollHeight > el.clientHeight + tolerance) {
+          clippedOverflow = true;
+          clipNotes.push(`Vertical truncation in ${describeEl(el)}`);
+          break;
+        }
+      }
+
+      // 3-point top-element probe over minimitext bbox to catch sliding overlays
+      const pts: Array<[number, number]> = [
+        [rect.left + rect.width * 0.25, rect.top + rect.height * 0.5],
+        [rect.left + rect.width * 0.5, rect.top + rect.height * 0.5],
+        [rect.left + rect.width * 0.75, rect.top + rect.height * 0.5],
+      ];
+      const topProbeSig = domVisible
+        ? pts
+            .map(([px, py]) => {
+              const cx = Math.min(window.innerWidth - 1, Math.max(0, px));
+              const cy = Math.min(window.innerHeight - 1, Math.max(0, py));
+              return describeEl(document.elementsFromPoint(cx, cy)[0] ?? null);
+            })
+            .join("|")
+        : "hidden";
+
+      return {
+        minimitextFound: true,
+        minimitextText,
+        hasNonDomVisuals,
+        domVisible,
+        bbox: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+        minFontSizePx,
+        clippedViewport,
+        clippedOverflow,
+        clipNotes,
+        topProbeSig,
+        fassLink,
+      };
+    },
+    { kwList: keywords, tolerance: tol },
+  );
+}
+
+async function runTwoPassPixelDiff(
+  page: Page,
+  bbox: BBox,
+  vw: number,
+  vh: number,
+): Promise<{
+  sample: ReturnType<typeof diffAndMeasureContrast>;
+  fullPng: Buffer;
+} | null> {
+  const clip = clampClip(bbox, vw, vh);
+  if (!clip) return null;
+
+  // Pause animations
+  await page.evaluate(() => {
+    const winAny = window as unknown as { __preflightPaused?: Animation[] };
+    const paused: Animation[] = [];
+    for (const anim of document.getAnimations()) {
+      if (anim.playState === "running") {
+        anim.pause();
+        paused.push(anim);
+      }
+    }
+    winAny.__preflightPaused = paused;
+  });
+
+  try {
+    const cropA = await page.screenshot({ clip, animations: "allow" });
+    const fullPng = await page.screenshot({ animations: "allow" });
+
+    // Hide minimitext text strictly for background pass
+    await page.addStyleTag({
+      content: `
+        [data-preflight-minimitext="1"],
+        [data-preflight-minimitext="1"] * {
+          color: transparent !important;
+          -webkit-text-fill-color: transparent !important;
+          text-shadow: none !important;
+          -webkit-text-stroke: 0 !important;
+        }
+      `,
+    });
+
+    // Tag injected style for clean removal
+    await page.evaluate(() => {
+      const styles = document.head.querySelectorAll("style");
+      const last = styles[styles.length - 1];
+      if (last) last.setAttribute("id", "__preflight_hide_text");
+    });
+
+    const cropB = await page.screenshot({ clip, animations: "allow" });
+    const sample = diffAndMeasureContrast(cropA, cropB);
+    return { sample, fullPng };
+  } finally {
+    await page.evaluate(() => {
+      document.getElementById("__preflight_hide_text")?.remove();
+      const winAny = window as unknown as { __preflightPaused?: Animation[] };
+      if (Array.isArray(winAny.__preflightPaused)) {
+        for (const anim of winAny.__preflightPaused) {
+          anim.play();
+        }
+        winAny.__preflightPaused = [];
+      }
+    });
+  }
+}
+
+export interface AuditOptions {
+  offline?: boolean;
+  configOverrides?: Partial<RuleConfig> | null;
+}
+
+export async function auditZipBuffer(
+  zipBuffer: Buffer,
+  options: AuditOptions = {},
+): Promise<AuditReport> {
+  const startedAt = Date.now();
+  const offline = Boolean(options.offline);
+  const config = mergeConfig(loadDefaultConfig(), options.configOverrides);
+
+  // Validate and unpack BEFORE taking a semaphore slot
+  const unpacked = await unpackZip(zipBuffer);
+
+  await acquireSlot();
+  const uuid = crypto.randomUUID();
+  sessionStore.set(uuid, unpacked);
+
+  let context: BrowserContext | null = null;
+  let timeoutHandle: NodeJS.Timeout | undefined;
+
+  try {
+    const port = await ensureSandboxPort();
+    const browser = await getBrowser();
+
+    const auditPromise = (async (): Promise<AuditReport> => {
+      const vw = unpacked.dimensions.width;
+      const vh = unpacked.dimensions.height;
+
+      context = await browser.newContext({
+        viewport: { width: vw, height: vh },
+        deviceScaleFactor: 1,
+      });
+      const page = await context.newPage();
+      await page.addInitScript("window.__name = (fn) => fn;");
+
+      page.on("dialog", (d) => {
+        d.dismiss().catch(() => {});
+      });
+
+      const blockedExternalUrls = new Set<string>();
+      const pageErrors: string[] = [];
+      const allowedPrefix = `http://127.0.0.1:${port}/s/${uuid}/`;
+
+      await page.route("**/*", (route) => {
+        const url = route.request().url();
+        if (url.startsWith(allowedPrefix)) {
+          return route.continue();
+        }
+        if (/^https?:\/\//i.test(url)) {
+          blockedExternalUrls.add(url);
+        }
+        return route.abort("blockedbyclient");
+      });
+
+      page.on("requestfailed", (req) => {
+        const url = req.url();
+        if (/^https?:\/\//i.test(url) && !url.startsWith(allowedPrefix)) {
+          blockedExternalUrls.add(url);
+        }
+      });
+
+      page.on("pageerror", (err) => {
+        pageErrors.push(err.message);
+      });
+
+      const entryUrl = `${allowedPrefix}${unpacked.entryHtml}`;
+      await page.goto(entryUrl, { waitUntil: "domcontentloaded", timeout: 10_000 });
+
+      // Wait for fonts (capped at 2s)
+      await Promise.race([
+        page.evaluate(() => document.fonts.ready),
+        new Promise((r) => setTimeout(r, 2_000)),
+      ]);
+
+      // Probe root dimensions if meta ad.size was absent
+      let finalVw = vw;
+      let finalVh = vh;
+      if (unpacked.dimensions.source === "fallback") {
+        const probed = await page.evaluate(() => {
+          const el =
+            document.querySelector("#banner, .banner, #ad, .ad") ??
+            document.body.firstElementChild ??
+            document.body;
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          if (r.width >= 50 && r.width <= 2000 && r.height >= 50 && r.height <= 2000) {
+            return { width: Math.round(r.width), height: Math.round(r.height) };
+          }
+          return null;
+        });
+        if (probed) {
+          finalVw = probed.width;
+          finalVh = probed.height;
+          await page.setViewportSize({ width: finalVw, height: finalVh });
+        }
+      }
+
+      const frames: FrameSample[] = [];
+      let minimitextFound = false;
+      let minimitextText = "";
+      let hasNonDomVisuals = false;
+      let minFontSizePx: number | null = null;
+      let worstContrastP10: number | null = null;
+      let bestContrastP10: number | null = null;
+      let clippedDesktop = false;
+      let clippedOverflow = false;
+      const clipDetailsSet = new Set<string>();
+      let lastFassLink: FassLinkInfo = { found: false, href: null, clickable: false, hasClickTag: false };
+
+      let bestShot: AuditScreenshot | null = null;
+      let worstShot: AuditScreenshot | null = null;
+
+      let lastPixelVisible = false;
+      let lastDiffTimeSec = -999;
+      let lastBbox: BBox | null = null;
+      let lastTopProbeSig = "";
+      let totalPausedMs = 0;
+
+      const loopStartMs = Date.now();
+      const maxMs = config.maxDurationSec * 1000;
+      const stepMs = config.sampleIntervalMs;
+
+      while (true) {
+        const elapsedBannerMs = Date.now() - loopStartMs - totalPausedMs;
+        const timeSec = Number((Math.max(0, elapsedBannerMs) / 1000).toFixed(2));
+
+        const tick = await sampleDom(page, config.minimitextKeywords, config.viewportClipTolerancePx);
+        if (tick.minimitextFound) {
+          minimitextFound = true;
+          minimitextText = tick.minimitextText;
+        }
+        if (tick.hasNonDomVisuals) hasNonDomVisuals = true;
+        if (tick.minFontSizePx !== null && (minFontSizePx === null || tick.minFontSizePx < minFontSizePx)) {
+          minFontSizePx = tick.minFontSizePx;
+        }
+        if (tick.clippedViewport) clippedDesktop = true;
+        if (tick.clippedOverflow) clippedOverflow = true;
+        for (const n of tick.clipNotes) clipDetailsSet.add(n);
+        if (tick.fassLink.found) lastFassLink = tick.fassLink;
+
+        const isFinal = elapsedBannerMs >= maxMs;
+        const shouldRunDiff =
+          tick.domVisible &&
+          tick.bbox !== null &&
+          (lastDiffTimeSec < 0 ||
+            bboxChanged(lastBbox, tick.bbox) ||
+            (tick.topProbeSig !== lastTopProbeSig && timeSec - lastDiffTimeSec >= 0.4) ||
+            timeSec - lastDiffTimeSec >= 1.0 ||
+            isFinal);
+
+        let frameContrastP10: number | undefined;
+        let frameChangedRatio: number | undefined;
+        let pixelVisible: boolean = tick.domVisible ? lastPixelVisible : false;
+
+        if (shouldRunDiff && tick.bbox) {
+          const pauseStart = Date.now();
+          const diffResult = await runTwoPassPixelDiff(page, tick.bbox, finalVw, finalVh);
+          totalPausedMs += Date.now() - pauseStart;
+
+          lastDiffTimeSec = timeSec;
+          lastBbox = tick.bbox;
+          lastTopProbeSig = tick.topProbeSig;
+
+          if (diffResult) {
+            const { sample, fullPng } = diffResult;
+            pixelVisible = !sample.occluded;
+            lastPixelVisible = pixelVisible;
+            frameChangedRatio = sample.changedRatio;
+
+            if (!sample.occluded) {
+              frameContrastP10 = sample.p10Contrast;
+              if (worstContrastP10 === null || sample.p10Contrast < worstContrastP10) {
+                worstContrastP10 = sample.p10Contrast;
+                worstShot = {
+                  label: "worst",
+                  timeSec,
+                  contrastP10: sample.p10Contrast,
+                  dataUrl: `data:image/png;base64,${fullPng.toString("base64")}`,
+                  bbox: tick.bbox,
+                };
+              }
+              if (bestContrastP10 === null || sample.p10Contrast > bestContrastP10) {
+                bestContrastP10 = sample.p10Contrast;
+                bestShot = {
+                  label: "best",
+                  timeSec,
+                  contrastP10: sample.p10Contrast,
+                  dataUrl: `data:image/png;base64,${fullPng.toString("base64")}`,
+                  bbox: tick.bbox,
+                };
+              }
+            } else if (!worstShot) {
+              worstShot = {
+                label: "worst",
+                timeSec,
+                contrastP10: 0,
+                dataUrl: `data:image/png;base64,${fullPng.toString("base64")}`,
+                bbox: tick.bbox,
+              };
+            }
+          }
+        }
+
+        frames.push({
+          timeSec,
+          domVisible: tick.domVisible,
+          pixelVisible,
+          visible: tick.domVisible && pixelVisible,
+          bbox: tick.bbox,
+          contrastP10: frameContrastP10,
+          changedRatio: frameChangedRatio,
+          minFontSizePx: tick.minFontSizePx ?? undefined,
+          clippedViewport: tick.clippedViewport,
+          clippedOverflow: tick.clippedOverflow,
+        });
+
+        if (isFinal) break;
+        await page.waitForTimeout(stepMs);
+      }
+
+      // Mobile 320px width clipping check
+      let clippedMobile320 = false;
+      if (minimitextFound) {
+        await page.setViewportSize({ width: 320, height: Math.max(finalVh, 250) });
+        const mobileTick = await sampleDom(
+          page,
+          config.minimitextKeywords,
+          config.viewportClipTolerancePx,
+        );
+        if (mobileTick.clippedViewport || mobileTick.clippedOverflow) {
+          clippedMobile320 = true;
+          clipDetailsSet.add("Clips or overflows at 320px mobile width");
+        }
+      }
+
+      const screenshots: AuditScreenshot[] = [];
+      if (bestShot) screenshots.push(bestShot);
+      if (worstShot && (!bestShot || worstShot.timeSec !== bestShot.timeSec)) {
+        screenshots.push(worstShot);
+      }
+
+      // SSRF-safe live FASS check in Node (never inside Chromium)
+      if (!offline && config.checkLiveFassUrl && lastFassLink.href) {
+        lastFassLink.liveCheck = await checkLiveFassUrl(lastFassLink.href);
+      }
+
+      const obs: AuditObservation = {
+        dimensions: { width: finalVw, height: finalVh },
+        minimitextFound,
+        minimitextText,
+        hasNonDomVisuals,
+        frames,
+        minFontSizePx,
+        worstContrastP10,
+        clippedDesktop,
+        clippedOverflow,
+        clippedMobile320,
+        clipDetails: Array.from(clipDetailsSet),
+        fassLink: lastFassLink,
+        blockedExternalUrls: Array.from(blockedExternalUrls),
+        pageErrors,
+      };
+
+      const evaluated = evaluateRules(obs, config, offline);
+
+      return {
+        status: evaluated.status,
+        dimensions: obs.dimensions,
+        durationMs: Date.now() - startedAt,
+        offline,
+        config,
+        rules: evaluated.rules,
+        timeline: frames.map((f) => ({
+          timeSec: f.timeSec,
+          visible: f.visible,
+          contrastP10: f.contrastP10,
+        })),
+        screenshots,
+        minimitextExcerpt: minimitextText.slice(0, 260),
+        blockedExternalUrls: obs.blockedExternalUrls,
+        infoNotes: evaluated.infoNotes,
+      };
+    })();
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutHandle = setTimeout(() => {
+        reject(new Error(`Audit timed out after ${AUDIT_TIMEOUT_MS / 1000}s.`));
+      }, AUDIT_TIMEOUT_MS);
+    });
+
+    return await Promise.race([auditPromise, timeoutPromise]);
+  } finally {
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+    if (context) {
+      await (context as BrowserContext).close().catch(() => {});
+    }
+    sessionStore.delete(uuid);
+    releaseSlot();
+  }
+}

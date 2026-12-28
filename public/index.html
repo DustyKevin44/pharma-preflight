@@ -1,0 +1,532 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pharma-preflight — Sweden LER HTML5 Banner Linter</title>
+  <style>
+    :root {
+      --bg: #fafafa;
+      --surface: #ffffff;
+      --border: #d8dce2;
+      --text: #161a1f;
+      --muted: #5a6370;
+      --pass-bg: #e7f6ed;
+      --pass-fg: #146c38;
+      --warn-bg: #fef4e0;
+      --warn-fg: #8a5300;
+      --fail-bg: #fceaea;
+      --fail-fg: #9c1c1c;
+      --accent: #161a1f;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px 20px 48px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .wrap { max-width: 960px; margin: 0 auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 22px;
+      flex-wrap: wrap;
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
+    .subtitle { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+    .zero-badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 5px 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      border-radius: 3px;
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .dropzone {
+      border: 1px dashed #9aa3b0;
+      border-radius: 4px;
+      padding: 28px 16px;
+      text-align: center;
+      cursor: pointer;
+      background: #fdfdfe;
+    }
+    .dropzone.drag { border-color: var(--text); background: #f2f4f7; }
+    .dropzone strong { display: block; margin-bottom: 4px; }
+    .dropzone span { color: var(--muted); font-size: 12px; }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+      align-items: center;
+    }
+    button {
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 7px 11px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    button:hover { background: #f2f4f7; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    label.toggle {
+      margin-left: auto;
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    details summary {
+      cursor: pointer;
+      font-weight: 500;
+      font-size: 13px;
+      user-select: none;
+    }
+    .cfg-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px 14px;
+      margin-top: 12px;
+    }
+    .cfg-grid label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .cfg-grid input[type="number"] {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 5px 7px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+    }
+    .pill {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 3px;
+      text-transform: uppercase;
+    }
+    .pill.PASS { background: var(--pass-bg); color: var(--pass-fg); }
+    .pill.WARN { background: var(--warn-bg); color: var(--warn-fg); }
+    .pill.FAIL { background: var(--fail-bg); color: var(--fail-fg); }
+    .result-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+    }
+    .meta { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+    .error-box {
+      padding: 10px 12px;
+      border: 1px solid #e3b2b2;
+      background: var(--fail-bg);
+      color: var(--fail-fg);
+      font-size: 13px;
+      border-radius: 3px;
+      margin-bottom: 16px;
+      display: none;
+    }
+    .info-notes {
+      margin: 0 0 12px;
+      padding: 8px 12px;
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+      font-size: 12px;
+      border-radius: 3px;
+      list-style: none;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    td.mono { font-family: var(--mono); }
+    .timeline-wrap { margin-top: 16px; }
+    .timeline-label { font-size: 11px; color: var(--muted); margin-bottom: 5px; font-family: var(--mono); }
+    .timeline-bar {
+      display: flex;
+      height: 12px;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      overflow: hidden;
+      background: #eee;
+    }
+    .timeline-seg { flex: 1; border-right: 1px solid rgba(255,255,255,0.4); }
+    .timeline-seg.vis { background: #1f8a4c; }
+    .timeline-seg.hid { background: #c93b3b; }
+    .shots {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      margin-top: 18px;
+    }
+    .shot-card {
+      border: 1px solid var(--border);
+      padding: 8px;
+      background: #fdfdfe;
+      border-radius: 3px;
+    }
+    .shot-caption {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .shot-stage { position: relative; display: inline-block; border: 1px solid var(--border); }
+    .shot-stage img { display: block; max-width: 100%; height: auto; }
+    .shot-bbox {
+      position: absolute;
+      border: 2px solid #c93b3b;
+      pointer-events: none;
+    }
+    footer {
+      margin-top: 28px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    @media print {
+      body { background: #fff; padding: 0; }
+      .no-print { display: none !important; }
+      .panel { border-color: #bbb; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>pharma-preflight</h1>
+        <p class="subtitle">Deterministic HTML5 pharma-banner compliance linter for Swedish LER</p>
+      </div>
+      <div class="zero-badge">Zero-retention: files wiped immediately from memory</div>
+    </header>
+
+    <div class="panel no-print">
+      <div id="dropzone" class="dropzone" role="button" tabindex="0">
+        <strong>Drop an HTML5 banner .zip here</strong>
+        <span>or click to choose a file (max 10 MB, 25 MB uncompressed)</span>
+        <input id="fileInput" type="file" accept=".zip,application/zip" hidden>
+      </div>
+      <div class="actions">
+        <button type="button" data-sample="pass-standard-300x250">Try passing banner (300×250)</button>
+        <button type="button" data-sample="fail-too-brief">Try fail: Brief minimitext timing</button>
+        <button type="button" data-sample="fail-low-contrast">Try fail: Low contrast</button>
+        <label class="toggle">
+          <input id="offlineToggle" type="checkbox">
+          Offline mode (skip live FASS check)
+        </label>
+      </div>
+    </div>
+
+    <div class="panel no-print">
+      <details>
+        <summary>Rule Configuration (Sweden LER)</summary>
+        <div class="cfg-grid">
+          <label>Min font size (px)
+            <input id="cfgMinFont" type="number" step="0.5" min="4" max="48">
+          </label>
+          <label>Min contrast ratio (WCAG)
+            <input id="cfgMinContrast" type="number" step="0.1" min="1" max="21">
+          </label>
+          <label>Min visible duration (s)
+            <input id="cfgMinDuration" type="number" step="0.5" min="0.5" max="30">
+          </label>
+          <label>Sample interval (ms)
+            <input id="cfgInterval" type="number" step="50" min="100" max="2000">
+          </label>
+          <label>Max scan duration (s, ≤30)
+            <input id="cfgMaxDuration" type="number" step="1" min="1" max="30">
+          </label>
+          <label>Clip tolerance (px)
+            <input id="cfgClipTol" type="number" step="1" min="0" max="20">
+          </label>
+        </div>
+      </details>
+    </div>
+
+    <div id="errorBox" class="error-box"></div>
+    <div id="statusMsg" class="meta" style="margin-bottom: 12px;"></div>
+
+    <div id="results" class="panel" style="display: none;">
+      <div class="result-head">
+        <div>
+          <span id="overallPill" class="pill">—</span>
+          <span id="resultMeta" class="meta" style="margin-left: 10px;"></span>
+        </div>
+        <button type="button" id="printBtn" class="no-print">Print / Save PDF Report</button>
+      </div>
+      <ul id="infoNotes" class="info-notes" style="display: none;"></ul>
+      <table>
+        <thead>
+          <tr>
+            <th>Rule</th>
+            <th>Status</th>
+            <th>Measured</th>
+            <th>Threshold</th>
+            <th>Fix Hint</th>
+          </tr>
+        </thead>
+        <tbody id="rulesBody"></tbody>
+      </table>
+      <div class="timeline-wrap">
+        <div id="timelineLabel" class="timeline-label"></div>
+        <div id="timelineBar" class="timeline-bar"></div>
+      </div>
+      <div id="shots" class="shots"></div>
+    </div>
+
+    <footer>
+      Technical pre-flight aid — does not replace IMA-certified regulatory review.
+    </footer>
+  </div>
+
+  <script>
+    const dropzone = document.getElementById("dropzone");
+    const fileInput = document.getElementById("fileInput");
+    const offlineToggle = document.getElementById("offlineToggle");
+    const errorBox = document.getElementById("errorBox");
+    const statusMsg = document.getElementById("statusMsg");
+    const results = document.getElementById("results");
+
+    async function loadConfig() {
+      try {
+        const res = await fetch("/api/config");
+        const cfg = await res.json();
+        document.getElementById("cfgMinFont").value = cfg.minFontSizePx;
+        document.getElementById("cfgMinContrast").value = cfg.minContrastRatio;
+        document.getElementById("cfgMinDuration").value = cfg.minVisibleDurationSec;
+        document.getElementById("cfgInterval").value = cfg.sampleIntervalMs;
+        document.getElementById("cfgMaxDuration").value = cfg.maxDurationSec;
+        document.getElementById("cfgClipTol").value = cfg.viewportClipTolerancePx;
+      } catch {
+        // leave empty if config unreachable
+      }
+    }
+
+    function readConfigOverrides() {
+      return {
+        minFontSizePx: Number(document.getElementById("cfgMinFont").value),
+        minContrastRatio: Number(document.getElementById("cfgMinContrast").value),
+        minVisibleDurationSec: Number(document.getElementById("cfgMinDuration").value),
+        sampleIntervalMs: Number(document.getElementById("cfgInterval").value),
+        maxDurationSec: Math.min(30, Number(document.getElementById("cfgMaxDuration").value)),
+        viewportClipTolerancePx: Number(document.getElementById("cfgClipTol").value),
+      };
+    }
+
+    function showError(msg) {
+      errorBox.textContent = msg;
+      errorBox.style.display = "block";
+    }
+
+    function clearError() {
+      errorBox.style.display = "none";
+      errorBox.textContent = "";
+    }
+
+    async function runAuditFile(file) {
+      clearError();
+      statusMsg.textContent = `Auditing ${file.name}...`;
+      results.style.display = "none";
+
+      const form = new FormData();
+      form.append("file", file);
+      form.append("config", JSON.stringify(readConfigOverrides()));
+      if (offlineToggle.checked) form.append("offline", "true");
+
+      try {
+        const res = await fetch("/api/audit", { method: "POST", body: form });
+        const body = await res.json();
+        if (!res.ok) {
+          showError(body.error || `HTTP ${res.status}`);
+          statusMsg.textContent = "";
+          return;
+        }
+        statusMsg.textContent = "";
+        renderReport(body);
+      } catch (err) {
+        statusMsg.textContent = "";
+        showError(err instanceof Error ? err.message : "Network error");
+      }
+    }
+
+    async function runSample(name) {
+      clearError();
+      statusMsg.textContent = `Loading sample ${name}...`;
+      try {
+        const res = await fetch(`/api/samples/${encodeURIComponent(name)}`);
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          showError(body.error || `Sample failed (HTTP ${res.status})`);
+          statusMsg.textContent = "";
+          return;
+        }
+        const blob = await res.blob();
+        const file = new File([blob], `${name}.zip`, { type: "application/zip" });
+        await runAuditFile(file);
+      } catch (err) {
+        statusMsg.textContent = "";
+        showError(err instanceof Error ? err.message : "Failed to load sample");
+      }
+    }
+
+    function renderReport(report) {
+      const pill = document.getElementById("overallPill");
+      pill.textContent = report.status;
+      pill.className = `pill ${report.status}`;
+
+      document.getElementById("resultMeta").textContent =
+        `${report.dimensions.width}×${report.dimensions.height} · ${report.durationMs} ms${report.offline ? " · offline" : ""}`;
+
+      const infoList = document.getElementById("infoNotes");
+      infoList.innerHTML = "";
+      if (Array.isArray(report.infoNotes) && report.infoNotes.length > 0) {
+        for (const note of report.infoNotes) {
+          const li = document.createElement("li");
+          li.textContent = note;
+          infoList.appendChild(li);
+        }
+        infoList.style.display = "block";
+      } else {
+        infoList.style.display = "none";
+      }
+
+      const tbody = document.getElementById("rulesBody");
+      tbody.innerHTML = "";
+      for (const r of report.rules) {
+        const tr = document.createElement("tr");
+        const tdName = document.createElement("td");
+        tdName.textContent = r.name;
+        const tdStatus = document.createElement("td");
+        const sp = document.createElement("span");
+        sp.className = `pill ${r.status}`;
+        sp.textContent = r.status;
+        tdStatus.appendChild(sp);
+        const tdMeasured = document.createElement("td");
+        tdMeasured.className = "mono";
+        tdMeasured.textContent = r.measured;
+        const tdThresh = document.createElement("td");
+        tdThresh.className = "mono";
+        tdThresh.textContent = r.threshold;
+        const tdHint = document.createElement("td");
+        tdHint.textContent = r.fixHint;
+        tr.append(tdName, tdStatus, tdMeasured, tdThresh, tdHint);
+        tbody.appendChild(tr);
+      }
+
+      const tlBar = document.getElementById("timelineBar");
+      const tlLabel = document.getElementById("timelineLabel");
+      tlBar.innerHTML = "";
+      const tl = report.timeline || [];
+      const endSec = tl.length > 0 ? tl[tl.length - 1].timeSec : 0;
+      tlLabel.textContent = `Visibility timeline (0.0s – ${endSec.toFixed(1)}s, green = visible, red = hidden/occluded)`;
+      for (const f of tl) {
+        const seg = document.createElement("div");
+        seg.className = `timeline-seg ${f.visible ? "vis" : "hid"}`;
+        seg.title = `${f.timeSec}s: ${f.visible ? "visible" : "hidden/occluded"}${f.contrastP10 != null ? ` (${f.contrastP10.toFixed(2)}:1)` : ""}`;
+        tlBar.appendChild(seg);
+      }
+
+      const shots = document.getElementById("shots");
+      shots.innerHTML = "";
+      for (const s of report.screenshots || []) {
+        const card = document.createElement("div");
+        card.className = "shot-card";
+        const cap = document.createElement("div");
+        cap.className = "shot-caption";
+        cap.textContent = `${s.label.toUpperCase()} frame @ ${s.timeSec.toFixed(2)}s${s.contrastP10 != null ? ` · P10 ${s.contrastP10.toFixed(2)}:1` : ""}`;
+        const stage = document.createElement("div");
+        stage.className = "shot-stage";
+        const img = document.createElement("img");
+        img.src = s.dataUrl;
+        img.alt = `${s.label} frame`;
+        stage.appendChild(img);
+        if (s.bbox && report.dimensions.width > 0 && report.dimensions.height > 0) {
+          const box = document.createElement("div");
+          box.className = "shot-bbox";
+          box.style.left = `${(s.bbox.x / report.dimensions.width) * 100}%`;
+          box.style.top = `${(s.bbox.y / report.dimensions.height) * 100}%`;
+          box.style.width = `${(s.bbox.width / report.dimensions.width) * 100}%`;
+          box.style.height = `${(s.bbox.height / report.dimensions.height) * 100}%`;
+          stage.appendChild(box);
+        }
+        card.append(cap, stage);
+        shots.appendChild(card);
+      }
+
+      results.style.display = "block";
+    }
+
+    dropzone.addEventListener("click", () => fileInput.click());
+    dropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") fileInput.click();
+    });
+    fileInput.addEventListener("change", () => {
+      if (fileInput.files && fileInput.files[0]) runAuditFile(fileInput.files[0]);
+    });
+    dropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("drag");
+    });
+    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("drag"));
+    dropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("drag");
+      const file = e.dataTransfer?.files?.[0];
+      if (file) runAuditFile(file);
+    });
+    document.querySelectorAll("[data-sample]").forEach((btn) => {
+      btn.addEventListener("click", () => runSample(btn.getAttribute("data-sample")));
+    });
+    document.getElementById("printBtn").addEventListener("click", () => window.print());
+
+    loadConfig();
+  </script>
+</body>
+</html>
