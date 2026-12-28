@@ -78,6 +78,41 @@
       margin-top: 12px;
       align-items: center;
     }
+    .sample-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .sample-card {
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 10px;
+      background: #fdfdfe;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .sample-frame {
+      width: 270px;
+      height: 225px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      background: #fff;
+      margin: 0 auto;
+    }
+    .sample-frame iframe {
+      width: 300px;
+      height: 250px;
+      border: 0;
+      transform: scale(0.9);
+      transform-origin: top left;
+      pointer-events: none;
+    }
+    .sample-card strong { font-size: 12px; }
+    .sample-card p { margin: 0; font-size: 11px; color: var(--muted); flex: 1; }
+    .more-samples { margin-top: 12px; }
+    .more-samples summary { font-size: 12px; color: var(--muted); }
     button {
       font-family: var(--sans);
       font-size: 12px;
@@ -284,14 +319,67 @@
         <input id="fileInput" type="file" accept=".zip,application/zip" hidden>
       </div>
       <div class="actions">
-        <button type="button" data-sample="pass-standard-300x250">Try passing banner (300×250)</button>
-        <button type="button" data-sample="fail-too-brief">Try fail: Brief minimitext timing</button>
-        <button type="button" data-sample="fail-low-contrast">Try fail: Low contrast</button>
+        <span class="meta">Or preview &amp; test a sample banner:</span>
         <label class="toggle">
           <input id="offlineToggle" type="checkbox">
           Offline mode (skip live FASS check)
         </label>
       </div>
+      <div class="sample-grid">
+        <div class="sample-card">
+          <div class="sample-frame">
+            <iframe src="/api/samples/pass-standard-300x250/preview" sandbox="allow-scripts" loading="lazy" title="Passing banner preview"></iframe>
+          </div>
+          <strong>Passing banner (300×250)</strong>
+          <p>2-slide banner: 10 px dark text on white passes across both slides.</p>
+          <button type="button" data-sample="pass-standard-300x250">Run audit</button>
+        </div>
+        <div class="sample-card">
+          <div class="sample-frame">
+            <iframe src="/api/samples/fail-too-brief/preview" sandbox="allow-scripts" loading="lazy" title="Brief minimitext preview"></iframe>
+          </div>
+          <strong>Fail: Brief minimitext timing</strong>
+          <p>Minimitext only flashes for 1.2 s in a 6 s loop.</p>
+          <button type="button" data-sample="fail-too-brief">Run audit</button>
+        </div>
+        <div class="sample-card">
+          <div class="sample-frame">
+            <iframe src="/api/samples/fail-low-contrast/preview" sandbox="allow-scripts" loading="lazy" title="Low contrast preview"></iframe>
+          </div>
+          <strong>Fail: Low contrast</strong>
+          <p>2-slide banner: slide 1 passes, slide 2 drops to #a8a8a8 on light gradient.</p>
+          <button type="button" data-sample="fail-low-contrast">Run audit</button>
+        </div>
+      </div>
+      <details class="more-samples">
+        <summary>Show 3 more demo banners (scaled font, occluded overlay, canvas-only)</summary>
+        <div class="sample-grid">
+          <div class="sample-card">
+            <div class="sample-frame">
+              <iframe src="/api/samples/fail-css-scaled-font/preview" sandbox="allow-scripts" loading="lazy" title="CSS scaled font preview"></iframe>
+            </div>
+            <strong>Fail: CSS-scaled font (7 px)</strong>
+            <p>14 px text shrunk via transform: scale(0.5) to effective 7 px.</p>
+            <button type="button" data-sample="fail-css-scaled-font">Run audit</button>
+          </div>
+          <div class="sample-card">
+            <div class="sample-frame">
+              <iframe src="/api/samples/fail-occluded-overlay/preview" sandbox="allow-scripts" loading="lazy" title="Occluded overlay preview"></iframe>
+            </div>
+            <strong>Fail: Occluded by CTA overlay</strong>
+            <p>DOM opacity stays 1 while an opaque overlay slides over the minimitext.</p>
+            <button type="button" data-sample="fail-occluded-overlay">Run audit</button>
+          </div>
+          <div class="sample-card">
+            <div class="sample-frame">
+              <iframe src="/api/samples/warn-canvas-only/preview" sandbox="allow-scripts" loading="lazy" title="Canvas-only preview"></iframe>
+            </div>
+            <strong>Warn: Canvas-only text</strong>
+            <p>Text is drawn on &lt;canvas&gt; with no DOM minimitext (manual IMA review).</p>
+            <button type="button" data-sample="warn-canvas-only">Run audit</button>
+          </div>
+        </div>
+      </details>
     </div>
 
     <div class="panel no-print">

@@ -6,7 +6,7 @@ import JSZip from "jszip";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES_DIR = path.resolve(__dirname, "..", "fixtures");
 
-const MINIMITEXT_HTML = `FictivaMed (fictivumab) 10 mg injektionsvätska. Indikation: vuxna patienter med kroniskt tillstånd. <strong>Rx, F</strong>. Produktresumé 2025-11. Kontakt: Nordiska Pharma AB. För mer information se <a href="https://www.fass.se/" target="_blank">fass.se</a>.`;
+const MINIMITEXT_HTML = `FictivaMed (fictivumab) 10 mg injektionsvätska. Indikation: vuxna patienter med kroniskt tillstånd. <strong>Rx, F</strong>. Produktresumé 2025-11. Kontakt: Fiktiv Pharma AB. För mer information se <a href="https://www.fass.se/" target="_blank">fass.se</a>.`;
 
 function baseDoc(extraStyles: string, bodyContent: string): string {
   return `<!doctype html>
@@ -46,13 +46,27 @@ async function writeZip(name: string, html: string): Promise<void> {
 async function main(): Promise<void> {
   fs.mkdirSync(FIXTURES_DIR, { recursive: true });
 
-  // 1. Passing standard 300x250 banner
+  // 1. Passing standard 300x250 2-slide banner (both slides pass)
   await writeZip(
     "pass-standard-300x250.zip",
     baseDoc(
-      `.mini { position: absolute; left: 0; right: 0; bottom: 0; background: #ffffff; color: #111111; font-size: 10px; line-height: 1.25; padding: 6px 8px; }
+      `.slide { position: absolute; inset: 0 0 68px 0; padding: 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+       .s1 { background: #0f3d56; animation: showS1 6s step-end infinite; }
+       .s2 { background: #1e3a5f; animation: showS2 6s step-end infinite; }
+       @keyframes showS1 { 0% { opacity: 1; } 50% { opacity: 0; } 100% { opacity: 1; } }
+       @keyframes showS2 { 0% { opacity: 0; } 50% { opacity: 1; } 100% { opacity: 0; } }
+       .slide h2 { margin: 0 0 6px; font-size: 19px; letter-spacing: -0.02em; }
+       .slide p { margin: 0; font-size: 12px; color: #d6e9f5; }
+       .mini { position: absolute; left: 0; right: 0; bottom: 0; background: #ffffff; color: #111111; font-size: 10px; line-height: 1.25; padding: 6px 8px; }
        .mini a { color: #0b4a6f; text-decoration: underline; }`,
-      `<div class="hero"><h2>FictivaMed 10 mg</h2><p>Behandling vid kroniska besvär</p><span class="cta">Läs mer</span></div>
+      `<div class="slide s1">
+         <div><h2>FictivaMed 10 mg</h2><p>En gång dagligen</p><span class="cta">Läs mer</span></div>
+         <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="28" fill="#1d5b7a"/><rect x="14" y="24" width="36" height="16" rx="8" fill="#fff"/><rect x="32" y="24" width="18" height="16" rx="8" fill="#7dd3fc"/></svg>
+       </div>
+       <div class="slide s2">
+         <div><h2>Dokumenterad effekt</h2><p>För vuxna patienter</p><span class="cta">Se studie</span></div>
+         <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true"><rect x="8" y="34" width="12" height="22" rx="2" fill="#93c5fd"/><rect x="26" y="22" width="12" height="34" rx="2" fill="#38bdf8"/><rect x="44" y="10" width="12" height="46" rx="2" fill="#ffffff"/></svg>
+       </div>
        <div class="mini">${MINIMITEXT_HTML}</div>`,
     ),
   );
@@ -68,13 +82,37 @@ async function main(): Promise<void> {
     ),
   );
 
-  // 3. Fail: Low contrast (#a8a8a8 on light gradient)
+  // 3. Fail: 2-slide banner (slide 1 passes, slide 2 fails contrast)
   await writeZip(
     "fail-low-contrast.zip",
     baseDoc(
-      `.mini { position: absolute; left: 0; right: 0; bottom: 0; background: linear-gradient(135deg, #ffffff 0%, #dbeafe 100%); color: #a8a8a8; font-size: 10px; line-height: 1.25; padding: 6px 8px; }
-       .mini a { color: #a8a8a8; text-decoration: underline; }`,
-      `<div class="hero"><h2>FictivaMed 10 mg</h2><p>Låg kontrast mot ljus gradient</p></div>
+      `.slide { position: absolute; inset: 0 0 68px 0; padding: 16px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+       .s1 { background: #0f3d56; color: #ffffff; animation: showS1 6s step-end infinite; }
+       .s2 { background: #e0f2fe; color: #0f3d56; animation: showS2 6s step-end infinite; }
+       @keyframes showS1 { 0% { opacity: 1; } 50% { opacity: 0; } 100% { opacity: 1; } }
+       @keyframes showS2 { 0% { opacity: 0; } 50% { opacity: 1; } 100% { opacity: 0; } }
+       .slide h2 { margin: 0 0 6px; font-size: 19px; letter-spacing: -0.02em; }
+       .slide p { margin: 0; font-size: 12px; opacity: 0.9; }
+       .mini { position: absolute; left: 0; right: 0; bottom: 0; font-size: 10px; line-height: 1.25; padding: 6px 8px; animation: miniContrast 6s step-end infinite; }
+       .mini a { animation: linkContrast 6s step-end infinite; text-decoration: underline; }
+       @keyframes miniContrast {
+         0% { background: #ffffff; color: #111111; }
+         50% { background: linear-gradient(135deg, #ffffff 0%, #dbeafe 100%); color: #a8a8a8; }
+         100% { background: #ffffff; color: #111111; }
+       }
+       @keyframes linkContrast {
+         0% { color: #0b4a6f; }
+         50% { color: #a8a8a8; }
+         100% { color: #0b4a6f; }
+       }`,
+      `<div class="slide s1">
+         <div><h2>FictivaMed 10 mg</h2><p>Slide 1: tydlig kontrast</p></div>
+         <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="28" fill="#1d5b7a"/><path d="M22 33l7 7 14-16" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round"/></svg>
+       </div>
+       <div class="slide s2">
+         <div><h2>Låg kontrast</h2><p>Slide 2: för ljus minimitext</p></div>
+         <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="28" fill="#bae6fd"/><path d="M32 18v18M32 45v2" stroke="#0f3d56" stroke-width="4" stroke-linecap="round"/></svg>
+       </div>
        <div class="mini">${MINIMITEXT_HTML}</div>`,
     ),
   );

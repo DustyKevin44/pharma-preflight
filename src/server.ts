@@ -12,7 +12,7 @@ import {
 } from "./audit.js";
 import { loadDefaultConfig } from "./rules.js";
 import { QueueFullError, RuleConfig, UnpackError } from "./types.js";
-import { MAX_ZIP_BYTES } from "./unpack.js";
+import { MAX_ZIP_BYTES, unpackZip } from "./unpack.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "..");
@@ -59,6 +59,36 @@ app.get("/api/samples/:name", async (c) => {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
       return c.json({ error: "Sample file missing — run npm run build-fixtures" }, 404);
+    }
+    throw err;
+  }
+});
+
+app.get("/api/samples/:name/preview", async (c) => {
+  const name = c.req.param("name");
+  const filename = SAMPLE_ALLOWLIST[name];
+  if (!filename) {
+    return c.text("Sample not found", 404);
+  }
+  const fullPath = path.join(FIXTURES_DIR, filename);
+  try {
+    const buf = await fs.promises.readFile(fullPath);
+    const unpacked = await unpackZip(buf);
+    const entry = unpacked.files.get(unpacked.entryHtml.toLowerCase());
+    if (!entry) return c.text("Sample HTML missing", 404);
+    return new Response(new Uint8Array(entry.data), {
+      status: 200,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy":
+          "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;",
+      },
+    });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return c.text("Sample file missing — run npm run build-fixtures", 404);
     }
     throw err;
   }

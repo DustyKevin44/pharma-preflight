@@ -30,8 +30,8 @@ describe("Real-world Swedish LER banners (offline)", () => {
   }
 </style></head>
 <body><div id="ad">
-  <div style="padding:18px;font-size:20px;font-weight:700;">NordMed 10 mg</div>
-  <div class="mini">NordMed (nordimab) 10 mg. Indikation: vuxna. <strong>Rx, F</strong>. Produktresumé november 2025. Kontakt: Nordiska Pharma AB. Se <a href="https://www.fass.se/">fass.se</a>.</div>
+  <div style="padding:18px;font-size:20px;font-weight:700;">FiktivaMed 10 mg</div>
+  <div class="mini">FiktivaMed (fiktivumab) 10 mg. Indikation: vuxna. <strong>Rx, F</strong>. Produktresumé november 2025. Kontakt: Fiktiv Pharma AB. Se <a href="https://www.fass.se/">fass.se</a>.</div>
 </div></body></html>`);
 
     const report = await auditZipBuffer(buf, OPTS);
@@ -82,8 +82,8 @@ describe("Real-world Swedish LER banners (offline)", () => {
   .mini a { color: #93c5fd; }
 </style></head>
 <body><div id="ad">
-  <div style="padding:24px 16px;font-size:24px;font-weight:700;">AstraDemo 5 mg</div>
-  <div class="mini">AstraDemo (demumab) 5 mg. Receptbelagt läkemedel. Ingår inte i läkemedelsförmånerna. Indikation: vuxna. SmPC: okt. 2025. Kontakt: Demo Pharma AB. Mer info på <a href="https://www.fass.se/">fass.se</a>.</div>
+  <div style="padding:24px 16px;font-size:24px;font-weight:700;">ExempelMed 5 mg</div>
+  <div class="mini">ExempelMed (demumab) 5 mg. Receptbelagt läkemedel. Ingår inte i läkemedelsförmånerna. Indikation: vuxna. SmPC: okt. 2025. Kontakt: Fiktiv Pharma AB. Mer info på <a href="https://www.fass.se/">fass.se</a>.</div>
 </div></body></html>`);
 
     const report = await auditZipBuffer(buf, OPTS);
@@ -106,8 +106,8 @@ describe("Real-world Swedish LER banners (offline)", () => {
 </style></head>
 <body><div id="ad">
   <a id="clickTag" href="https://example.com/" aria-label="Learn more"></a>
-  <div style="padding:18px;font-size:20px;font-weight:700;">ScanMed 50 mg</div>
-  <div class="mini">ScanMed (scanmab) 50 mg. Indikation: vuxna. Rx, EF. Produktresumé 2025.09. Kontakt: ScanMed AB. Se <a href="https://www.fass.se/">fass.se</a>.</div>
+  <div style="padding:18px;font-size:20px;font-weight:700;">ExempelMed 50 mg</div>
+  <div class="mini">ExempelMed (exempelmab) 50 mg. Indikation: vuxna. Rx, EF. Produktresumé 2025.09. Kontakt: Fiktiv Pharma AB. Se <a href="https://www.fass.se/">fass.se</a>.</div>
 </div></body></html>`);
 
     const report = await auditZipBuffer(buf, OPTS);
@@ -149,7 +149,7 @@ describe("Real-world Swedish LER banners (offline)", () => {
 </style></head>
 <body><div id="ad">
   <div style="padding:18px;font-size:20px;font-weight:700;">GradMed 10 mg</div>
-  <div class="mini">GradMed (gradumab) 10 mg injektionsvätska. Indikation: vuxna patienter med kroniska besvär. Rx, F. Produktresumé 2025-11. Kontakt: Grad Pharma AB. Se <a href="https://www.fass.se/">fass.se</a>.</div>
+  <div class="mini">GradMed (gradumab) 10 mg injektionsvätska. Indikation: vuxna patienter med kroniska besvär. Rx, F. Produktresumé 2025-11. Kontakt: Fiktiv Pharma AB. Se <a href="https://www.fass.se/">fass.se</a>.</div>
 </div></body></html>`);
 
     const report = await auditZipBuffer(buf, OPTS);
@@ -174,7 +174,7 @@ describe("Real-world Swedish LER banners (offline)", () => {
 </style></head>
 <body><div id="ad">
   <div style="padding:18px;font-size:20px;font-weight:700;">MidMed 10 mg</div>
-  <div class="mini">MidMed 10 mg. Indikation: vuxna. Rx, F. Produktresumé 2025-11. Kontakt: Mid Pharma AB. Se <a href="https://www.fass.se/">fass.se</a>.</div>
+  <div class="mini">MidMed 10 mg. Indikation: vuxna. Rx, F. Produktresumé 2025-11. Kontakt: Fiktiv Pharma AB. Se <a href="https://www.fass.se/">fass.se</a>.</div>
 </div></body></html>`);
 
     const report = await auditZipBuffer(buf, OPTS);

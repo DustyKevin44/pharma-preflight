@@ -801,15 +801,38 @@ export async function auditZipBuffer(
       let lastTopProbeSig = "";
       let totalPausedMs = 0;
 
+      // shortcut: assumes CSS/Web Animations capture the full loop when present; JS-only banners scan full maxDurationSec.
+      const timingInfo = await page.evaluate(() => {
+        let maxSpanMs = 0;
+        for (const anim of document.getAnimations()) {
+          const t = anim.effect?.getComputedTiming() ?? anim.effect?.getTiming();
+          if (!t) continue;
+          const delay = typeof t.delay === "number" && Number.isFinite(t.delay) ? Math.max(0, t.delay) : 0;
+          const dur = typeof t.duration === "number" && Number.isFinite(t.duration) ? Math.max(0, t.duration) : 0;
+          const endDelay = typeof t.endDelay === "number" && Number.isFinite(t.endDelay) ? Math.max(0, t.endDelay) : 0;
+          const iters = typeof t.iterations === "number" && Number.isFinite(t.iterations) ? Math.max(1, t.iterations) : 1;
+          const spanMs = delay + dur * iters + endDelay;
+          if (spanMs > maxSpanMs) maxSpanMs = spanMs;
+        }
+        return { maxSpanMs, hasScripts: document.querySelector("script") !== null };
+      });
+      const minScanSec = Math.ceil(config.minVisibleDurationSec) + 2;
+      const effectiveMaxSec =
+        timingInfo.maxSpanMs > 0
+          ? Math.min(config.maxDurationSec, Math.max(minScanSec, Math.ceil(timingInfo.maxSpanMs / 1000) + 1))
+          : !timingInfo.hasScripts
+            ? Math.min(config.maxDurationSec, minScanSec)
+            : config.maxDurationSec;
+
       const loopStartMs = Date.now();
-      const maxMs = config.maxDurationSec * 1000;
+      const maxMs = effectiveMaxSec * 1000;
       const stepMs = config.sampleIntervalMs;
 
       while (!timedOut) {
         const elapsedBannerMs = Date.now() - loopStartMs - totalPausedMs;
         const timeSec = Number((Math.max(0, elapsedBannerMs) / 1000).toFixed(2));
         const pct = 25 + Math.round((Math.min(elapsedBannerMs, maxMs) / maxMs) * 60);
-        emit(`Sampling frames & contrast (${timeSec.toFixed(1)}s / ${config.maxDurationSec}s)...`, pct);
+        emit(`Sampling frames & contrast (${timeSec.toFixed(1)}s / ${effectiveMaxSec}s)...`, pct);
 
         const tick = await sampleDom(page, config.minimitextKeywords, config.viewportClipTolerancePx);
         const frameIssues: string[] = [];

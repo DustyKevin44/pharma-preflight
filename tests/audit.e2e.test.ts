@@ -29,9 +29,12 @@ afterAll(async () => {
 const OPTS = { offline: true, configOverrides: { maxDurationSec: 8 } };
 
 describe("Playwright E2E fixtures (offline)", () => {
-  it("pass-standard-300x250.zip passes all rules with accurate values", async () => {
-    const report = await auditZipBuffer(readFixture("pass-standard-300x250.zip"), OPTS);
+  it("pass-standard-300x250.zip passes all rules and auto-caps scan under 15s", async () => {
+    const report = await auditZipBuffer(readFixture("pass-standard-300x250.zip"), {
+      offline: true,
+    });
     expect(report.status).toBe("PASS");
+    expect(report.durationMs).toBeLessThan(15_000);
     expect(report.dimensions).toEqual({ width: 300, height: 250 });
     expect(report.rules.find((r) => r.id === "min_font_size")?.measured).toBe("10.0 px");
     expect(report.rules.find((r) => r.id === "min_contrast")?.status).toBe("PASS");

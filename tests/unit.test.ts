@@ -260,6 +260,14 @@ describe("server.ts HTTP routes", () => {
     const badSample = await app.request("/api/samples/nonexistent");
     expect(badSample.status).toBe(404);
 
+    const badPreview = await app.request("/api/samples/nonexistent/preview");
+    expect(badPreview.status).toBe(404);
+
+    const okPreview = await app.request("/api/samples/pass-standard-300x250/preview");
+    expect(okPreview.status).toBe(200);
+    expect(okPreview.headers.get("content-type")).toContain("text/html");
+    expect(await okPreview.text()).toContain("FictivaMed");
+
     const badSession = await app.request("/s/00000000-0000-0000-0000-000000000000/index.html");
     expect(badSession.status).toBe(404);
   });
