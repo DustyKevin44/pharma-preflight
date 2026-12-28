@@ -90,6 +90,7 @@ export interface FrameSample {
   visible: boolean;
   bbox: BBox | null;
   contrastP10?: number;
+  issues?: string[];
 }
 
 export interface LiveCheckResult {
@@ -123,6 +124,13 @@ export interface AuditObservation {
   fassLink: FassLinkInfo;
   blockedExternalUrls: string[];
   pageErrors: string[];
+  failureTimes?: {
+    font?: number[];
+    contrast?: number[];
+    clip?: number[];
+    fassBlocked?: number[];
+  };
+  sampleIntervalSec?: number;
 }
 
 export interface AuditScreenshot {
@@ -140,7 +148,7 @@ export interface AuditReport {
   offline: boolean;
   config: RuleConfig;
   rules: RuleResult[];
-  timeline: Array<{ timeSec: number; visible: boolean; contrastP10?: number }>;
+  timeline: Array<{ timeSec: number; visible: boolean; contrastP10?: number; issues?: string[] }>;
   screenshots: AuditScreenshot[];
   minimitextExcerpt: string;
   blockedExternalUrls: string[];

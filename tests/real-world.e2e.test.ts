@@ -157,4 +157,33 @@ describe("Real-world Swedish LER banners (offline)", () => {
     expect(report.rules.find((r) => r.id === "min_contrast")?.status).toBe("FAIL");
     expect(report.rules.find((r) => r.id === "no_clipping")?.status).toBe("FAIL");
   }, 30_000);
+
+  it("FAIL: middle-frame-only font shrink reports exact failing time window", async () => {
+    const buf = await zipHtml(`<!doctype html>
+<html lang="sv"><head><meta charset="utf-8"><meta name="ad.size" content="width=300,height=250">
+<style>
+  html, body { margin: 0; width: 300px; height: 250px; overflow: hidden; font-family: Arial, sans-serif; }
+  #ad { position: relative; width: 300px; height: 250px; background: #0f3d56; color: #fff; }
+  .mini { position: absolute; left: 0; right: 0; bottom: 0; background: #fff; color: #111; font-size: 10px; line-height: 1.25; padding: 6px 8px; transform-origin: left bottom; animation: shrinkMid 6s step-end infinite; }
+  @keyframes shrinkMid {
+    0% { transform: scale(1); }
+    40% { transform: scale(0.7); }
+    74% { transform: scale(1); }
+    100% { transform: scale(1); }
+  }
+</style></head>
+<body><div id="ad">
+  <div style="padding:18px;font-size:20px;font-weight:700;">MidMed 10 mg</div>
+  <div class="mini">MidMed 10 mg. Indikation: vuxna. Rx, F. Produktresumé 2025-11. Kontakt: Mid Pharma AB. Se <a href="https://www.fass.se/">fass.se</a>.</div>
+</div></body></html>`);
+
+    const report = await auditZipBuffer(buf, OPTS);
+    expect(report.status).toBe("FAIL");
+    const fontRule = report.rules.find((r) => r.id === "min_font_size");
+    expect(fontRule?.status).toBe("FAIL");
+    expect(fontRule?.measured).toMatch(/^7\.0 px @ \d+\.\ds–\d+\.\ds/);
+    expect(fontRule?.measured).not.toMatch(/@ 0\.0s/);
+    expect(report.timeline.some((f) => f.issues?.some((i) => i.startsWith("font ")))).toBe(true);
+    expect(report.timeline.some((f) => !f.issues)).toBe(true);
+  }, 30_000);
 });

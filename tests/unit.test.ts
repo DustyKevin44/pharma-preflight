@@ -6,6 +6,7 @@ import { contrastRatio, diffAndMeasureContrast, relativeLuminance } from "../src
 import {
   computeLongestContinuousVisibleSec,
   detectLerTokens,
+  formatTimeWindows,
   isAllowlistedFassUrl,
 } from "../src/rules.js";
 import { app } from "../src/server.js";
@@ -202,6 +203,12 @@ describe("rules.ts", () => {
       { timeSec: 3.0, domVisible: false, pixelVisible: false, visible: false, bbox: null },
     ];
     expect(computeLongestContinuousVisibleSec(frames)).toBeCloseTo(1.5, 1);
+  });
+
+  it("formats failing frame timestamps into merged readable time windows", () => {
+    expect(formatTimeWindows([], 1.2)).toBe("");
+    expect(formatTimeWindows([2.4], 1.2)).toBe("2.4s");
+    expect(formatTimeWindows([0.4, 0.8, 1.2, 4.0, 4.8], 1.2)).toBe("0.4s–1.2s, 4.0s–4.8s");
   });
 
   it("strictly allowlists https fass.se URLs", () => {

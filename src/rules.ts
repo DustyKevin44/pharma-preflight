@@ -200,6 +200,24 @@ export function isAllowlistedFassUrl(rawUrl: string): boolean {
   }
 }
 
+export function formatTimeWindows(times: number[], maxGapSec: number): string {
+  if (times.length === 0) return "";
+  const sorted = [...times].sort((a, b) => a - b);
+  const spans: Array<[number, number]> = [[sorted[0], sorted[0]]];
+  for (let i = 1; i < sorted.length; i++) {
+    const last = spans[spans.length - 1];
+    if (sorted[i] - last[1] <= maxGapSec) {
+      last[1] = sorted[i];
+    } else {
+      spans.push([sorted[i], sorted[i]]);
+    }
+  }
+  const formatted = spans.slice(0, 4).map(([start, end]) =>
+    end - start < 0.05 ? `${start.toFixed(1)}s` : `${start.toFixed(1)}s–${end.toFixed(1)}s`,
+  );
+  return spans.length > 4 ? `${formatted.join(", ")}, …` : formatted.join(", ");
+}
+
 export function evaluateRules(
   obs: AuditObservation,
   config: RuleConfig,
@@ -207,6 +225,11 @@ export function evaluateRules(
 ): { status: AuditStatus; rules: RuleResult[]; infoNotes: string[] } {
   const rules: RuleResult[] = [];
   const infoNotes: string[] = [];
+  const gap = Math.max(1.2, (obs.sampleIntervalSec ?? config.sampleIntervalMs / 1000) * 2.5);
+  const withWhen = (base: string, times?: number[]) => {
+    const w = times && times.length > 0 ? formatTimeWindows(times, gap) : "";
+    return w ? `${base} @ ${w}` : base;
+  };
 
   if (obs.pageErrors.length > 0) {
     infoNotes.push(
@@ -263,7 +286,12 @@ export function evaluateRules(
     id: "min_font_size",
     name: "Minimum Effective Font Size",
     status: fontStatus,
-    measured: fontPx === null ? "Unknown" : `${fontPx.toFixed(1)} px`,
+    measured:
+      fontPx === null
+        ? "Unknown"
+        : fontStatus === "FAIL"
+          ? withWhen(`${fontPx.toFixed(1)} px`, obs.failureTimes?.font)
+          : `${fontPx.toFixed(1)} px`,
     threshold: `≥ ${config.minFontSizePx} px (warn < ${config.minFontSizePx + 1} px)`,
     fixHint:
       fontStatus === "PASS"
@@ -278,7 +306,12 @@ export function evaluateRules(
     id: "min_contrast",
     name: "Minimitext Contrast (P10 WCAG 2.1)",
     status: contrastPass ? "PASS" : "FAIL",
-    measured: p10 === null ? "Not visible / occluded" : `${p10.toFixed(2)}:1`,
+    measured:
+      p10 === null
+        ? "Not visible / occluded"
+        : contrastPass
+          ? `${p10.toFixed(2)}:1`
+          : withWhen(`${p10.toFixed(2)}:1`, obs.failureTimes?.contrast),
     threshold: `≥ ${config.minContrastRatio.toFixed(1)}:1`,
     fixHint: contrastPass
       ? "—"
@@ -313,7 +346,11 @@ export function evaluateRules(
     name: "Viewport & Overflow Clipping",
     status: clipStatus,
     measured:
-      obs.clipDetails.length > 0 ? obs.clipDetails.join("; ") : "No clipping detected",
+      obs.clipDetails.length > 0
+        ? clipStatus === "FAIL"
+          ? withWhen(obs.clipDetails.join("; "), obs.failureTimes?.clip)
+          : obs.clipDetails.join("; ")
+        : "No clipping detected",
     threshold: `≤ ${config.viewportClipTolerancePx} px overflow`,
     fixHint:
       clipStatus === "PASS"
@@ -393,7 +430,7 @@ export function evaluateRules(
       : obs.fassLink.clickable
         ? `Clickable (${obs.fassLink.href ?? "fass.se"})`
         : obs.fassLink.occludedBy
-          ? `Blocked by ${obs.fassLink.occludedBy}`
+          ? withWhen(`Blocked by ${obs.fassLink.occludedBy}`, obs.failureTimes?.fassBlocked)
           : "FASS link was not visible during sampling",
     threshold: "Unobstructed <a href> to fass.se",
     fixHint: fassClickable

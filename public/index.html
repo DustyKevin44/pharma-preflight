@@ -197,6 +197,7 @@
     }
     .timeline-seg { flex: 1; border-right: 1px solid rgba(255,255,255,0.4); }
     .timeline-seg.vis { background: #1f8a4c; }
+    .timeline-seg.issue { background: #d97706; }
     .timeline-seg.hid { background: #c93b3b; }
     .shots {
       display: flex;
@@ -543,11 +544,13 @@
       tlBar.innerHTML = "";
       const tl = report.timeline || [];
       const endSec = tl.length > 0 ? tl[tl.length - 1].timeSec : 0;
-      tlLabel.textContent = `Visibility timeline (0.0s – ${endSec.toFixed(1)}s, green = visible, red = hidden/occluded)`;
+      tlLabel.textContent = `Visibility & compliance timeline (0.0s – ${endSec.toFixed(1)}s, green = pass, amber = rule fail, red = hidden/occluded)`;
       for (const f of tl) {
+        const hasIssues = f.visible && Array.isArray(f.issues) && f.issues.length > 0;
         const seg = document.createElement("div");
-        seg.className = `timeline-seg ${f.visible ? "vis" : "hid"}`;
-        seg.title = `${f.timeSec}s: ${f.visible ? "visible" : "hidden/occluded"}${f.contrastP10 != null ? ` (${f.contrastP10.toFixed(2)}:1)` : ""}`;
+        seg.className = `timeline-seg ${!f.visible ? "hid" : hasIssues ? "issue" : "vis"}`;
+        const issueSuffix = hasIssues ? ` · FAIL: ${f.issues.join(", ")}` : "";
+        seg.title = `${f.timeSec}s: ${f.visible ? "visible" : "hidden/occluded"}${f.contrastP10 != null ? ` (${f.contrastP10.toFixed(2)}:1)` : ""}${issueSuffix}`;
         tlBar.appendChild(seg);
       }
 

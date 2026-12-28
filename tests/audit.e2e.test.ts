@@ -43,7 +43,7 @@ describe("Playwright E2E fixtures (offline)", () => {
     const report = await auditZipBuffer(readFixture("fail-css-scaled-font.zip"), OPTS);
     expect(report.status).toBe("FAIL");
     expect(report.rules.find((r) => r.id === "min_font_size")?.status).toBe("FAIL");
-    expect(report.rules.find((r) => r.id === "min_font_size")?.measured).toBe("7.0 px");
+    expect(report.rules.find((r) => r.id === "min_font_size")?.measured).toMatch(/^7\.0 px @ /);
     expect(report.rules.find((r) => r.id === "min_visible_duration")?.status).toBe("PASS");
     expect(report.rules.find((r) => r.id === "no_clipping")?.status).toBe("PASS");
     expect(report.rules.find((r) => r.id === "fass_link_clickable")?.status).toBe("PASS");

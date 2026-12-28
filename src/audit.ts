@@ -786,6 +786,10 @@ export async function auditZipBuffer(
       let fassClickableCount = 0;
       let fassBlockedCount = 0;
       let fassOccludedBy: string | undefined;
+      const fontFailTimes: number[] = [];
+      const contrastFailTimes: number[] = [];
+      const clipFailTimes: number[] = [];
+      const fassBlockedTimes: number[] = [];
 
       let bestShot: AuditScreenshot | null = null;
       let worstShot: AuditScreenshot | null = null;
@@ -808,6 +812,7 @@ export async function auditZipBuffer(
         emit(`Sampling frames & contrast (${timeSec.toFixed(1)}s / ${config.maxDurationSec}s)...`, pct);
 
         const tick = await sampleDom(page, config.minimitextKeywords, config.viewportClipTolerancePx);
+        const frameIssues: string[] = [];
         if (tick.minimitextFound) {
           minimitextFound = true;
           minimitextText = tick.minimitextText;
@@ -816,8 +821,16 @@ export async function auditZipBuffer(
         if (tick.minFontSizePx !== null && (minFontSizePx === null || tick.minFontSizePx < minFontSizePx)) {
           minFontSizePx = tick.minFontSizePx;
         }
+        if (tick.domVisible && tick.minFontSizePx !== null && tick.minFontSizePx < config.minFontSizePx) {
+          fontFailTimes.push(timeSec);
+          frameIssues.push(`font ${tick.minFontSizePx.toFixed(1)}px`);
+        }
         if (tick.clippedViewport) clippedDesktop = true;
         if (tick.clippedOverflow) clippedOverflow = true;
+        if (tick.clippedViewport || tick.clippedOverflow) {
+          clipFailTimes.push(timeSec);
+          frameIssues.push("clipped");
+        }
         for (const n of tick.clipNotes) clipDetailsSet.add(n);
         if (tick.fassLink.found) {
           fassFound = true;
@@ -827,6 +840,8 @@ export async function auditZipBuffer(
               fassClickableCount += 1;
             } else {
               fassBlockedCount += 1;
+              fassBlockedTimes.push(timeSec);
+              frameIssues.push("fass link blocked");
               if (tick.fassLink.occludedBy) fassOccludedBy = tick.fassLink.occludedBy;
             }
           }
@@ -858,7 +873,7 @@ export async function auditZipBuffer(
             finalVw,
             finalVh,
             (s) => {
-              if (s.occluded) return !worstShot;
+              if (s.occluded) return !worstShot || (worstShot.contrastP10 ?? 0) > 0;
               const isNewBest = bestContrastP10 === null || s.p10Contrast > bestContrastP10;
               const isNewWorst = isSteady
                 ? !worstShotIsSteady ||
@@ -886,6 +901,10 @@ export async function auditZipBuffer(
                 worstAnyContrastP10 = sample.p10Contrast;
               }
               if (isSteady) {
+                if (sample.p10Contrast < config.minContrastRatio) {
+                  contrastFailTimes.push(timeSec);
+                  frameIssues.push(`contrast ${sample.p10Contrast.toFixed(2)}:1`);
+                }
                 if (
                   !worstShotIsSteady ||
                   worstSteadyContrastP10 === null ||
@@ -924,14 +943,17 @@ export async function auditZipBuffer(
                   };
                 }
               }
-            } else if (!worstShot && fullPng) {
-              worstShot = {
-                label: "worst",
-                timeSec,
-                contrastP10: 0,
-                dataUrl: `data:image/png;base64,${fullPng.toString("base64")}`,
-                bbox: tick.bbox,
-              };
+            } else {
+              frameIssues.push("occluded");
+              if ((!worstShot || (worstShot.contrastP10 ?? 0) > 0) && fullPng) {
+                worstShot = {
+                  label: "worst",
+                  timeSec,
+                  contrastP10: 0,
+                  dataUrl: `data:image/png;base64,${fullPng.toString("base64")}`,
+                  bbox: tick.bbox,
+                };
+              }
             }
           }
         }
@@ -943,6 +965,7 @@ export async function auditZipBuffer(
           visible: tick.domVisible && pixelVisible,
           bbox: tick.bbox,
           contrastP10: frameContrastP10,
+          issues: frameIssues.length > 0 ? frameIssues : undefined,
         });
 
         if (isFinal) break;
@@ -994,6 +1017,13 @@ export async function auditZipBuffer(
         fassLink,
         blockedExternalUrls: Array.from(blockedExternalUrls),
         pageErrors,
+        failureTimes: {
+          font: fontFailTimes,
+          contrast: contrastFailTimes,
+          clip: clipFailTimes,
+          fassBlocked: fassBlockedTimes,
+        },
+        sampleIntervalSec: config.sampleIntervalMs / 1000,
       };
 
       return { obs, screenshots, frames };
@@ -1040,6 +1070,7 @@ export async function auditZipBuffer(
       timeSec: f.timeSec,
       visible: f.visible,
       contrastP10: f.contrastP10,
+      issues: f.issues,
     })),
     screenshots,
     minimitextExcerpt: obs.minimitextText.slice(0, 260),
