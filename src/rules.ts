@@ -12,9 +12,17 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_CONFIG_PATH = path.resolve(__dirname, "..", "rules.config.json");
 
+let cachedDefaultConfig: RuleConfig | null = null;
+
 export function loadDefaultConfig(): RuleConfig {
-  const raw = fs.readFileSync(DEFAULT_CONFIG_PATH, "utf8");
-  return JSON.parse(raw) as RuleConfig;
+  if (!cachedDefaultConfig) {
+    const raw = fs.readFileSync(DEFAULT_CONFIG_PATH, "utf8");
+    cachedDefaultConfig = JSON.parse(raw) as RuleConfig;
+  }
+  return {
+    ...cachedDefaultConfig,
+    minimitextKeywords: [...cachedDefaultConfig.minimitextKeywords],
+  };
 }
 
 function clampNumber(val: unknown, fallback: number, min: number, max: number): number {
@@ -178,6 +186,12 @@ export function evaluateRules(
 ): { status: AuditStatus; rules: RuleResult[]; infoNotes: string[] } {
   const rules: RuleResult[] = [];
   const infoNotes: string[] = [];
+
+  if (obs.pageErrors.length > 0) {
+    infoNotes.push(
+      `Banner runtime error(s): ${obs.pageErrors.slice(0, 3).join("; ")}`,
+    );
+  }
 
   if (!obs.minimitextFound) {
     if (obs.hasNonDomVisuals) {

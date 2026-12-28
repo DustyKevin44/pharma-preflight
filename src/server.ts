@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import {
   auditZipBuffer,
   closeAuditEngine,
@@ -17,6 +18,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, "..");
 const PUBLIC_INDEX_PATH = path.join(ROOT_DIR, "public", "index.html");
 const FIXTURES_DIR = path.join(ROOT_DIR, "fixtures");
+const INDEX_HTML = fs.readFileSync(PUBLIC_INDEX_PATH, "utf8");
 
 const SAMPLE_ALLOWLIST: Record<string, string> = {
   "pass-standard-300x250": "pass-standard-300x250.zip",
@@ -27,103 +29,112 @@ const SAMPLE_ALLOWLIST: Record<string, string> = {
   "warn-canvas-only": "warn-canvas-only.zip",
 };
 
-const app = new Hono();
+export const app = new Hono();
 
 app.get("/", (c) => {
-  const html = fs.readFileSync(PUBLIC_INDEX_PATH, "utf8");
-  return c.html(html);
+  return c.html(INDEX_HTML);
 });
 
 app.get("/api/config", (c) => {
   return c.json(loadDefaultConfig());
 });
 
-app.get("/api/samples/:name", (c) => {
+app.get("/api/samples/:name", async (c) => {
   const name = c.req.param("name");
   const filename = SAMPLE_ALLOWLIST[name];
   if (!filename) {
     return c.json({ error: "Sample not found" }, 404);
   }
   const fullPath = path.join(FIXTURES_DIR, filename);
-  if (!fs.existsSync(fullPath)) {
-    return c.json({ error: "Sample file missing — run npm run build-fixtures" }, 404);
+  try {
+    const buf = await fs.promises.readFile(fullPath);
+    return new Response(new Uint8Array(buf), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": `attachment; filename="${filename}"`,
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+      return c.json({ error: "Sample file missing — run npm run build-fixtures" }, 404);
+    }
+    throw err;
   }
-  const buf = fs.readFileSync(fullPath);
-  return new Response(buf, {
-    status: 200,
-    headers: {
-      "Content-Type": "application/zip",
-      "Content-Disposition": `attachment; filename="${filename}"`,
-      "Cache-Control": "no-store",
-    },
-  });
 });
 
-app.post("/api/audit", async (c) => {
-  const clHeader = c.req.header("content-length");
-  if (clHeader) {
-    const cl = Number.parseInt(clHeader, 10);
-    if (Number.isFinite(cl) && cl > MAX_ZIP_BYTES + 256 * 1024) {
+app.post(
+  "/api/audit",
+  bodyLimit({
+    maxSize: MAX_ZIP_BYTES + 256 * 1024,
+    onError: (c) =>
+      c.json(
+        {
+          error: `Payload too large. Maximum archive size is ${Math.round(MAX_ZIP_BYTES / (1024 * 1024))} MB.`,
+          code: "PAYLOAD_TOO_LARGE",
+        },
+        400,
+      ),
+  }),
+  async (c) => {
+    let formData: FormData;
+    try {
+      formData = await c.req.formData();
+    } catch {
+      return c.json({ error: "Expected multipart/form-data with a 'file' field." }, 400);
+    }
+
+    const file = formData.get("file");
+    if (!file || !(file instanceof File)) {
+      return c.json({ error: "Missing .zip file in 'file' form field." }, 400);
+    }
+
+    if (file.size > MAX_ZIP_BYTES) {
       return c.json(
-        { error: `Payload too large. Maximum archive size is ${Math.round(MAX_ZIP_BYTES / (1024 * 1024))} MB.` },
+        {
+          error: `Archive exceeds maximum upload size of ${Math.round(MAX_ZIP_BYTES / (1024 * 1024))} MB.`,
+          code: "PAYLOAD_TOO_LARGE",
+        },
         400,
       );
     }
-  }
 
-  let formData: FormData;
-  try {
-    formData = await c.req.formData();
-  } catch {
-    return c.json({ error: "Expected multipart/form-data with a 'file' field." }, 400);
-  }
+    const offlineQuery = c.req.query("offline");
+    const offlineField = formData.get("offline");
+    const offline =
+      offlineQuery === "true" ||
+      offlineQuery === "1" ||
+      offlineField === "true" ||
+      offlineField === "1";
 
-  const file = formData.get("file");
-  if (!file || !(file instanceof File)) {
-    return c.json({ error: "Missing .zip file in 'file' form field." }, 400);
-  }
+    let configOverrides: Partial<RuleConfig> | null = null;
+    const configField = formData.get("config");
+    if (typeof configField === "string" && configField.trim().length > 0) {
+      try {
+        configOverrides = JSON.parse(configField) as Partial<RuleConfig>;
+      } catch {
+        return c.json({ error: "Invalid JSON in 'config' field." }, 400);
+      }
+    }
 
-  if (file.size > MAX_ZIP_BYTES) {
-    return c.json(
-      { error: `Archive exceeds maximum upload size of ${Math.round(MAX_ZIP_BYTES / (1024 * 1024))} MB.` },
-      400,
-    );
-  }
+    const zipBuffer = Buffer.from(await file.arrayBuffer());
 
-  const offlineQuery = c.req.query("offline");
-  const offlineField = formData.get("offline");
-  const offline =
-    offlineQuery === "true" ||
-    offlineQuery === "1" ||
-    offlineField === "true" ||
-    offlineField === "1";
-
-  let configOverrides: Partial<RuleConfig> | null = null;
-  const configField = formData.get("config");
-  if (typeof configField === "string" && configField.trim().length > 0) {
     try {
-      configOverrides = JSON.parse(configField) as Partial<RuleConfig>;
-    } catch {
-      return c.json({ error: "Invalid JSON in 'config' field." }, 400);
+      const report = await auditZipBuffer(zipBuffer, { offline, configOverrides });
+      return c.json(report, 200);
+    } catch (err) {
+      if (err instanceof UnpackError) {
+        return c.json({ error: err.message, code: err.code }, 400);
+      }
+      if (err instanceof QueueFullError) {
+        return c.json({ error: err.message, code: err.code }, 429);
+      }
+      const message = err instanceof Error ? err.message : "Internal audit error";
+      return c.json({ error: message }, 500);
     }
-  }
-
-  const zipBuffer = Buffer.from(await file.arrayBuffer());
-
-  try {
-    const report = await auditZipBuffer(zipBuffer, { offline, configOverrides });
-    return c.json(report, 200);
-  } catch (err) {
-    if (err instanceof UnpackError) {
-      return c.json({ error: err.message, code: err.code }, 400);
-    }
-    if (err instanceof QueueFullError) {
-      return c.json({ error: err.message, code: err.code }, 429);
-    }
-    const message = err instanceof Error ? err.message : "Internal audit error";
-    return c.json({ error: message }, 500);
-  }
-});
+  },
+);
 
 app.get("/s/:uuid/*", (c) => {
   const uuid = c.req.param("uuid");
@@ -144,29 +155,34 @@ app.get("/s/:uuid/*", (c) => {
   });
 });
 
-const port = Number.parseInt(process.env.PORT ?? "3000", 10);
-setExternalServerPort(port);
+const isMainModule =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
-const server = serve(
-  {
-    fetch: app.fetch,
-    port,
-    hostname: "0.0.0.0",
-  },
-  (info) => {
-    console.log(`pharma-preflight listening on http://localhost:${info.port}`);
-  },
-);
+if (isMainModule) {
+  const port = Number.parseInt(process.env.PORT ?? "3000", 10);
+  const server = serve(
+    {
+      fetch: app.fetch,
+      port,
+      hostname: "0.0.0.0",
+    },
+    (info) => {
+      setExternalServerPort(info.port);
+      console.log(`pharma-preflight listening on http://localhost:${info.port}`);
+    },
+  );
 
-async function shutdown(): Promise<void> {
-  server.close();
-  await closeAuditEngine();
-  process.exit(0);
+  const shutdown = async (): Promise<void> => {
+    server.close();
+    await closeAuditEngine();
+    process.exit(0);
+  };
+
+  process.on("SIGINT", () => {
+    void shutdown();
+  });
+  process.on("SIGTERM", () => {
+    void shutdown();
+  });
 }
-
-process.on("SIGINT", () => {
-  void shutdown();
-});
-process.on("SIGTERM", () => {
-  void shutdown();
-});

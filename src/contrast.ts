@@ -32,7 +32,7 @@ export function diffAndMeasureContrast(pngA: Buffer, pngB: Buffer): ContrastSamp
   const totalPixels = width * height;
 
   if (totalPixels === 0) {
-    return { changedRatio: 0, occluded: true, p10Contrast: 0, medianContrast: 0, glyphPixelCount: 0 };
+    return { changedRatio: 0, occluded: true, p10Contrast: 0 };
   }
 
   const deltas = new Uint8Array(totalPixels);
@@ -61,8 +61,6 @@ export function diffAndMeasureContrast(pngA: Buffer, pngB: Buffer): ContrastSamp
       changedRatio,
       occluded: true,
       p10Contrast: 0,
-      medianContrast: 0,
-      glyphPixelCount: 0,
     };
   }
 
@@ -118,13 +116,10 @@ export function diffAndMeasureContrast(pngA: Buffer, pngB: Buffer): ContrastSamp
   ratios.sort((r1, r2) => r1 - r2);
   const n = ratios.length;
   const p10Contrast = ratios[Math.floor(0.1 * (n - 1))];
-  const medianContrast = ratios[Math.floor(0.5 * (n - 1))];
 
   return {
     changedRatio,
     occluded: false,
     p10Contrast,
-    medianContrast,
-    glyphPixelCount: n,
   };
 }

@@ -32,6 +32,7 @@ const sessionStore = new Map<string, UnpackResult>();
 let externalServerPort: number | null = null;
 let ephemeralServer: http.Server | null = null;
 let ephemeralServerPort: number | null = null;
+let ephemeralServerPromise: Promise<number> | null = null;
 
 let sharedBrowser: Browser | null = null;
 let browserLaunchPromise: Promise<Browser> | null = null;
@@ -52,43 +53,50 @@ export function getSessionFile(uuid: string, rawSubPath: string): UnpackedFile |
 async function ensureSandboxPort(): Promise<number> {
   if (externalServerPort !== null) return externalServerPort;
   if (ephemeralServer && ephemeralServerPort !== null) return ephemeralServerPort;
+  if (ephemeralServerPromise) return ephemeralServerPromise;
 
-  const server = http.createServer((req, res) => {
-    const reqUrl = req.url ?? "/";
-    const match = reqUrl.match(/^\/s\/([0-9a-f-]{36})\/(.*)$/i);
-    if (!match) {
-      res.writeHead(404, { "Content-Type": "text/plain" });
-      res.end("Not found");
-      return;
-    }
-    const [, uuid, subPath] = match;
-    const file = getSessionFile(uuid, subPath);
-    if (!file) {
-      res.writeHead(404, { "Content-Type": "text/plain" });
-      res.end("Not found");
-      return;
-    }
-    res.writeHead(200, {
-      "Content-Type": file.mime,
-      "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
+  ephemeralServerPromise = (async () => {
+    const server = http.createServer((req, res) => {
+      const reqUrl = req.url ?? "/";
+      const match = reqUrl.match(/^\/s\/([0-9a-f-]{36})\/(.*)$/i);
+      if (!match) {
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("Not found");
+        return;
+      }
+      const [, uuid, subPath] = match;
+      const file = getSessionFile(uuid, subPath);
+      if (!file) {
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("Not found");
+        return;
+      }
+      res.writeHead(200, {
+        "Content-Type": file.mime,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.end(file.data);
     });
-    res.end(file.data);
+
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+      server.close();
+      throw new Error("Failed to bind ephemeral sandbox server.");
+    }
+    ephemeralServer = server;
+    ephemeralServerPort = addr.port;
+    return addr.port;
+  })().finally(() => {
+    ephemeralServerPromise = null;
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-
-  const addr = server.address();
-  if (!addr || typeof addr === "string") {
-    server.close();
-    throw new Error("Failed to bind ephemeral sandbox server.");
-  }
-  ephemeralServer = server;
-  ephemeralServerPort = addr.port;
-  return addr.port;
+  return ephemeralServerPromise;
 }
 
 async function getBrowser(): Promise<Browser> {
@@ -150,7 +158,10 @@ function releaseSlot(): void {
   if (next) next();
 }
 
-async function checkLiveFassUrl(href: string): Promise<LiveCheckResult> {
+export async function checkLiveFassUrl(
+  href: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<LiveCheckResult> {
   if (!isAllowlistedFassUrl(href)) {
     return {
       checked: true,
@@ -160,14 +171,14 @@ async function checkLiveFassUrl(href: string): Promise<LiveCheckResult> {
   }
 
   try {
-    let res = await fetch(href, {
+    let res = await fetchImpl(href, {
       method: "HEAD",
       redirect: "manual",
       signal: AbortSignal.timeout(FASS_TIMEOUT_MS),
     });
 
     if (res.status === 405) {
-      res = await fetch(href, {
+      res = await fetchImpl(href, {
         method: "GET",
         redirect: "manual",
         signal: AbortSignal.timeout(FASS_TIMEOUT_MS),
@@ -381,12 +392,6 @@ async function sampleDom(
         }
       }
 
-      // Check clickTag presence
-      const winAny = window as unknown as Record<string, unknown>;
-      const hasClickTag =
-        typeof winAny.clickTag === "string" ||
-        typeof winAny.clickTAG === "string";
-
       // Inspect FASS link
       const links = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
       const fassAnchor =
@@ -396,12 +401,10 @@ async function sampleDom(
         href: string | null;
         clickable: boolean;
         occludedBy?: string;
-        hasClickTag: boolean;
       } = {
         found: fassAnchor !== null,
         href: fassAnchor ? fassAnchor.href : null,
         clickable: false,
-        hasClickTag,
       };
 
       if (fassAnchor) {
@@ -534,9 +537,10 @@ async function runTwoPassPixelDiff(
   bbox: BBox,
   vw: number,
   vh: number,
+  shouldCaptureFull: (sample: ReturnType<typeof diffAndMeasureContrast>) => boolean,
 ): Promise<{
   sample: ReturnType<typeof diffAndMeasureContrast>;
-  fullPng: Buffer;
+  fullPng: Buffer | null;
 } | null> {
   const clip = clampClip(bbox, vw, vh);
   if (!clip) return null;
@@ -556,7 +560,6 @@ async function runTwoPassPixelDiff(
 
   try {
     const cropA = await page.screenshot({ clip, animations: "allow" });
-    const fullPng = await page.screenshot({ animations: "allow" });
 
     // Hide minimitext text strictly for background pass
     await page.addStyleTag({
@@ -579,7 +582,14 @@ async function runTwoPassPixelDiff(
     });
 
     const cropB = await page.screenshot({ clip, animations: "allow" });
+    await page.evaluate(() => {
+      document.getElementById("__preflight_hide_text")?.remove();
+    });
+
     const sample = diffAndMeasureContrast(cropA, cropB);
+    const fullPng = shouldCaptureFull(sample)
+      ? await page.screenshot({ animations: "allow" })
+      : null;
     return { sample, fullPng };
   } finally {
     await page.evaluate(() => {
@@ -611,18 +621,26 @@ export async function auditZipBuffer(
   // Validate and unpack BEFORE taking a semaphore slot
   const unpacked = await unpackZip(zipBuffer);
 
+  const auditTimeoutMs = Math.max(AUDIT_TIMEOUT_MS, config.maxDurationSec * 1000 + 10_000);
   await acquireSlot();
   const uuid = crypto.randomUUID();
   sessionStore.set(uuid, unpacked);
 
   let context: BrowserContext | null = null;
   let timeoutHandle: NodeJS.Timeout | undefined;
+  let timedOut = false;
+
+  let browserResult: {
+    obs: AuditObservation;
+    screenshots: AuditScreenshot[];
+    frames: FrameSample[];
+  };
 
   try {
     const port = await ensureSandboxPort();
     const browser = await getBrowser();
 
-    const auditPromise = (async (): Promise<AuditReport> => {
+    const auditPromise = (async () => {
       const vw = unpacked.dimensions.width;
       const vh = unpacked.dimensions.height;
 
@@ -705,7 +723,7 @@ export async function auditZipBuffer(
       let clippedDesktop = false;
       let clippedOverflow = false;
       const clipDetailsSet = new Set<string>();
-      let lastFassLink: FassLinkInfo = { found: false, href: null, clickable: false, hasClickTag: false };
+      let lastFassLink: FassLinkInfo = { found: false, href: null, clickable: false };
 
       let bestShot: AuditScreenshot | null = null;
       let worstShot: AuditScreenshot | null = null;
@@ -720,7 +738,7 @@ export async function auditZipBuffer(
       const maxMs = config.maxDurationSec * 1000;
       const stepMs = config.sampleIntervalMs;
 
-      while (true) {
+      while (!timedOut) {
         const elapsedBannerMs = Date.now() - loopStartMs - totalPausedMs;
         const timeSec = Number((Math.max(0, elapsedBannerMs) / 1000).toFixed(2));
 
@@ -749,12 +767,23 @@ export async function auditZipBuffer(
             isFinal);
 
         let frameContrastP10: number | undefined;
-        let frameChangedRatio: number | undefined;
         let pixelVisible: boolean = tick.domVisible ? lastPixelVisible : false;
 
         if (shouldRunDiff && tick.bbox) {
           const pauseStart = Date.now();
-          const diffResult = await runTwoPassPixelDiff(page, tick.bbox, finalVw, finalVh);
+          const diffResult = await runTwoPassPixelDiff(
+            page,
+            tick.bbox,
+            finalVw,
+            finalVh,
+            (s) =>
+              (!s.occluded &&
+                (worstContrastP10 === null ||
+                  s.p10Contrast < worstContrastP10 ||
+                  bestContrastP10 === null ||
+                  s.p10Contrast > bestContrastP10)) ||
+              (s.occluded && !worstShot),
+          );
           totalPausedMs += Date.now() - pauseStart;
 
           lastDiffTimeSec = timeSec;
@@ -765,31 +794,34 @@ export async function auditZipBuffer(
             const { sample, fullPng } = diffResult;
             pixelVisible = !sample.occluded;
             lastPixelVisible = pixelVisible;
-            frameChangedRatio = sample.changedRatio;
 
             if (!sample.occluded) {
               frameContrastP10 = sample.p10Contrast;
               if (worstContrastP10 === null || sample.p10Contrast < worstContrastP10) {
                 worstContrastP10 = sample.p10Contrast;
-                worstShot = {
-                  label: "worst",
-                  timeSec,
-                  contrastP10: sample.p10Contrast,
-                  dataUrl: `data:image/png;base64,${fullPng.toString("base64")}`,
-                  bbox: tick.bbox,
-                };
+                if (fullPng) {
+                  worstShot = {
+                    label: "worst",
+                    timeSec,
+                    contrastP10: sample.p10Contrast,
+                    dataUrl: `data:image/png;base64,${fullPng.toString("base64")}`,
+                    bbox: tick.bbox,
+                  };
+                }
               }
               if (bestContrastP10 === null || sample.p10Contrast > bestContrastP10) {
                 bestContrastP10 = sample.p10Contrast;
-                bestShot = {
-                  label: "best",
-                  timeSec,
-                  contrastP10: sample.p10Contrast,
-                  dataUrl: `data:image/png;base64,${fullPng.toString("base64")}`,
-                  bbox: tick.bbox,
-                };
+                if (fullPng) {
+                  bestShot = {
+                    label: "best",
+                    timeSec,
+                    contrastP10: sample.p10Contrast,
+                    dataUrl: `data:image/png;base64,${fullPng.toString("base64")}`,
+                    bbox: tick.bbox,
+                  };
+                }
               }
-            } else if (!worstShot) {
+            } else if (!worstShot && fullPng) {
               worstShot = {
                 label: "worst",
                 timeSec,
@@ -808,10 +840,6 @@ export async function auditZipBuffer(
           visible: tick.domVisible && pixelVisible,
           bbox: tick.bbox,
           contrastP10: frameContrastP10,
-          changedRatio: frameChangedRatio,
-          minFontSizePx: tick.minFontSizePx ?? undefined,
-          clippedViewport: tick.clippedViewport,
-          clippedOverflow: tick.clippedOverflow,
         });
 
         if (isFinal) break;
@@ -839,11 +867,6 @@ export async function auditZipBuffer(
         screenshots.push(worstShot);
       }
 
-      // SSRF-safe live FASS check in Node (never inside Chromium)
-      if (!offline && config.checkLiveFassUrl && lastFassLink.href) {
-        lastFassLink.liveCheck = await checkLiveFassUrl(lastFassLink.href);
-      }
-
       const obs: AuditObservation = {
         dimensions: { width: finalVw, height: finalVh },
         minimitextFound,
@@ -861,34 +884,20 @@ export async function auditZipBuffer(
         pageErrors,
       };
 
-      const evaluated = evaluateRules(obs, config, offline);
-
-      return {
-        status: evaluated.status,
-        dimensions: obs.dimensions,
-        durationMs: Date.now() - startedAt,
-        offline,
-        config,
-        rules: evaluated.rules,
-        timeline: frames.map((f) => ({
-          timeSec: f.timeSec,
-          visible: f.visible,
-          contrastP10: f.contrastP10,
-        })),
-        screenshots,
-        minimitextExcerpt: minimitextText.slice(0, 260),
-        blockedExternalUrls: obs.blockedExternalUrls,
-        infoNotes: evaluated.infoNotes,
-      };
+      return { obs, screenshots, frames };
     })();
+
+    // Prevent unhandled rejections if timeout wins the race while context is closing
+    auditPromise.catch(() => {});
 
     const timeoutPromise = new Promise<never>((_, reject) => {
       timeoutHandle = setTimeout(() => {
-        reject(new Error(`Audit timed out after ${AUDIT_TIMEOUT_MS / 1000}s.`));
-      }, AUDIT_TIMEOUT_MS);
+        timedOut = true;
+        reject(new Error(`Audit timed out after ${auditTimeoutMs / 1000}s.`));
+      }, auditTimeoutMs);
     });
 
-    return await Promise.race([auditPromise, timeoutPromise]);
+    browserResult = await Promise.race([auditPromise, timeoutPromise]);
   } finally {
     if (timeoutHandle) clearTimeout(timeoutHandle);
     if (context) {
@@ -897,4 +906,30 @@ export async function auditZipBuffer(
     sessionStore.delete(uuid);
     releaseSlot();
   }
+
+  // SSRF-safe live FASS check in Node AFTER releasing Playwright slot and session memory
+  const { obs, screenshots, frames } = browserResult;
+  if (!offline && config.checkLiveFassUrl && obs.fassLink.href) {
+    obs.fassLink.liveCheck = await checkLiveFassUrl(obs.fassLink.href);
+  }
+
+  const evaluated = evaluateRules(obs, config, offline);
+
+  return {
+    status: evaluated.status,
+    dimensions: obs.dimensions,
+    durationMs: Date.now() - startedAt,
+    offline,
+    config,
+    rules: evaluated.rules,
+    timeline: frames.map((f) => ({
+      timeSec: f.timeSec,
+      visible: f.visible,
+      contrastP10: f.contrastP10,
+    })),
+    screenshots,
+    minimitextExcerpt: obs.minimitextText.slice(0, 260),
+    blockedExternalUrls: obs.blockedExternalUrls,
+    infoNotes: evaluated.infoNotes,
+  };
 }

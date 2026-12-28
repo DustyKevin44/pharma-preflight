@@ -80,9 +80,12 @@ function readEntryWithLimit(
     const fail = (err: Error) => {
       if (settled) return;
       settled = true;
-      const destroyable = stream as unknown as { destroy?: () => void };
-      if (typeof destroyable.destroy === "function") {
-        destroyable.destroy();
+      const ctrl = stream as unknown as { pause?: () => void; destroy?: () => void };
+      if (typeof ctrl.pause === "function") {
+        ctrl.pause();
+      }
+      if (typeof ctrl.destroy === "function") {
+        ctrl.destroy();
       }
       reject(err);
     };
@@ -208,17 +211,13 @@ export async function unpackZip(zipBuffer: Buffer): Promise<UnpackResult> {
   }
 
   const entryHtml = findEntryHtml(htmlPaths);
-  const entryDir = path.posix.dirname(entryHtml) === "." ? "" : path.posix.dirname(entryHtml);
   const entryFile = files.get(entryHtml.toLowerCase());
   const htmlText = entryFile ? entryFile.data.toString("utf8") : "";
   const dimensions = parseAdSizeMeta(htmlText);
 
   return {
     entryHtml,
-    entryDir,
     files,
-    totalBytes,
-    fileCount,
     dimensions,
   };
 }

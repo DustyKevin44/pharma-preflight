@@ -35,10 +35,7 @@ export interface BannerDimensions {
 
 export interface UnpackResult {
   entryHtml: string;
-  entryDir: string;
   files: Map<string, UnpackedFile>;
-  totalBytes: number;
-  fileCount: number;
   dimensions: BannerDimensions;
 }
 
@@ -77,8 +74,6 @@ export interface ContrastSample {
   changedRatio: number;
   occluded: boolean;
   p10Contrast: number;
-  medianContrast: number;
-  glyphPixelCount: number;
 }
 
 export interface BBox {
@@ -95,10 +90,6 @@ export interface FrameSample {
   visible: boolean;
   bbox: BBox | null;
   contrastP10?: number;
-  changedRatio?: number;
-  minFontSizePx?: number;
-  clippedViewport?: boolean;
-  clippedOverflow?: boolean;
 }
 
 export interface LiveCheckResult {
@@ -114,7 +105,6 @@ export interface FassLinkInfo {
   href: string | null;
   clickable: boolean;
   occludedBy?: string;
-  hasClickTag: boolean;
   liveCheck?: LiveCheckResult;
 }
 
